@@ -19,12 +19,24 @@ import TimesheetOverall from './pages/Administration/TimesheetOverall';
 import DailyLoadIndividual from './pages/Administration/DailyLoadIndividual';
 import DailyLoadAll from './pages/Administration/DailyLoadAll';
 import BugCapture from './pages/Operations/BugCapture';
+import Attendance from './pages/Operations/Attendance';
+import Calendar from './pages/Operations/Calendar';
+import Leaves from './pages/Operations/Leaves';
 
 
 // Helper to parse deep-link paths like /projects/Name or /tasks/abc123
 const parseRoutePath = (pathname) => {
   const path = pathname.startsWith('/') ? pathname.substring(1) : pathname;
   const segments = path.split('/');
+  if (path === 'calendar') {
+    return { tab: 'calendar', projectName: null, taskId: null };
+  }
+  if (path === 'attendance') {
+    return { tab: 'attendance', projectName: null, taskId: null };
+  }
+  if (path === 'leaves') {
+    return { tab: 'leaves', projectName: null, taskId: null };
+  }
   if (path === 'tasks-delivery') {
     return { tab: 'reports', projectName: null, taskId: null };
   }
@@ -160,6 +172,64 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
           <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
           <line x1="9" y1="9" x2="9.01" y2="9"></line>
           <line x1="15" y1="9" x2="15.01" y2="9"></line>
+        </svg>
+      ),
+      drawerBg: '#10b981'
+    },
+    {
+      id: 'attendance',
+      label: 'Attendance',
+      module: 'attendance',
+      bottomNavIcon: (
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+      ),
+      drawerIcon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+      ),
+      drawerBg: '#0ea5e9'
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      module: 'calendar',
+      bottomNavIcon: (
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+          <line x1="16" y1="2" x2="16" y2="6"></line>
+          <line x1="8" y1="2" x2="8" y2="6"></line>
+          <line x1="3" y1="10" x2="21" y2="10"></line>
+        </svg>
+      ),
+      drawerIcon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+          <line x1="16" y1="2" x2="16" y2="6"></line>
+          <line x1="8" y1="2" x2="8" y2="6"></line>
+          <line x1="3" y1="10" x2="21" y2="10"></line>
+        </svg>
+      ),
+      drawerBg: '#6366f1'
+    },
+    {
+      id: 'leaves',
+      label: 'Leaves',
+      module: 'leaves',
+      bottomNavIcon: (
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+          <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+        </svg>
+      ),
+      drawerIcon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+          <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
         </svg>
       ),
       drawerBg: '#10b981'
@@ -804,6 +874,17 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
             return renderOverview(setActiveTab, (taskData) => navigateToTaskDetail(taskData, 'reports'));
           }
           return <Reports isActive={isTabActive} user={user} onNavigateToTask={(taskData) => navigateToTaskDetail(taskData, 'reports')} />;
+        case 'attendance':
+          return <Attendance user={user} />;
+        case 'calendar':
+          return (
+            <Calendar
+              user={user}
+              onNavigateToTask={(taskData) => navigateToTaskDetail(taskData, 'calendar')}
+            />
+          );
+        case 'leaves':
+          return <Leaves user={user} />;
         case 'bug-capture':
           return <BugCapture user={user} />;
         default:
@@ -816,7 +897,7 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
 
     // Render all visited tabs wrapper
     const allTabIds = [
-      'overview', 'projects', 'estimations', 'clients', 'track-team', 'tasks', 'task-groups',
+      'overview', 'projects', 'estimations', 'clients', 'track-team', 'attendance', 'calendar', 'leaves', 'tasks', 'task-groups',
       'archive', 'users', 'roles', 'add-user', 'edit-user', 'timesheet-overall', 'daily-load-all',
       'daily-load-individual', 'reports-status-based', 'reports', 'bug-capture'
     ];
@@ -903,6 +984,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
         ? { title: selectedProjectName, back: 'Projects', id: 'ProjectDetail' }
         : { title: 'Projects', back: 'Operations', id: 'Projects' };
       case 'track-team': return { title: 'Track your Team', back: 'Operations', id: 'TrackTeam' };
+      case 'attendance': return { title: 'Attendance & Work Hours', back: 'Operations', id: 'Attendance' };
+      case 'calendar': return { title: 'Company Calendar & Holidays', back: 'Operations', id: 'Calendar' };
+      case 'leaves': return { title: 'Leave Management & Balances', back: 'Operations', id: 'Leaves' };
       case 'estimations': return { title: 'Estimations', back: 'Operations', id: 'Estimations' };
       case 'clients': return { title: 'Clients', back: 'Operations', id: 'Clients' };
       case 'tasks': return (isTaskDetailOpen || selectedTaskId)
@@ -964,6 +1048,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
             {can('taskGroups', 'view') && <NavItem id="task-groups" label="Task Groups" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"></path></svg>} />}
             {can('projects', 'view') && <NavItem id="projects" label="Projects" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>} />}
             {can('teams', 'view') && <NavItem id="track-team" label="My Team" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>} />}
+            {can('attendance', 'view') && <NavItem id="attendance" label="Attendance" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>} />}
+            {can('calendar', 'view') && <NavItem id="calendar" label="Calendar" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>} />}
+            {can('leaves', 'view') && <NavItem id="leaves" label="Leaves" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>} />}
             {can('estimations', 'view') && <NavItem id="estimations" label="Estimations" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>} />}
             {(canReport('tasks-report') || canReport('reports-status-based') || canReport('timesheet-overall') || canReport('daily-load-all') || canReport('daily-load-individual')) && <NavItem id="reports" label="Reports" icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>} />}
             {['reports','reports-status-based','timesheet-overall','daily-load-all','daily-load-individual'].includes(activeTab) && (
@@ -1108,7 +1195,17 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
           <span className="mobile-nav-label">Home</span>
         </button>
-        {bottomNavItems.map(item => (
+        <button
+          className={`mobile-nav-btn ${activeTab === 'attendance' && !mobileMoreOpen ? 'active' : ''}`}
+          onClick={() => navigateToTab('attendance')}
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          <span className="mobile-nav-label">Punch</span>
+        </button>
+        {bottomNavItems.filter(item => item.id !== 'attendance').map(item => (
           <button key={item.id} className={`mobile-nav-btn ${activeTab === item.id && !mobileMoreOpen ? 'active' : ''}`} onClick={() => navigateToTab(item.id)}>
             {item.bottomNavIcon}
             <span className="mobile-nav-label">{item.label}</span>
@@ -1224,7 +1321,35 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
 
           <div className="saas-header-right">
             {/* Action Icons Group */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              {/* Quick Check In / Out Shortcut */}
+              <button
+                className="saas-header-quick-punch-btn"
+                title="Go to Attendance & Punch Desk"
+                onClick={() => navigateToTab('attendance')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '10px',
+                  padding: '7px 14px',
+                  fontSize: '0.825rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <polyline points="12 6 12 12 16 14"></polyline>
+                </svg>
+                <span className="quick-punch-header-text">Check In / Out</span>
+              </button>
+
               {/* Notification Bell Icon */}
               <div style={{ position: 'relative' }} ref={notificationDropdownRef}>
                 <button

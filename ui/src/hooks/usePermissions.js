@@ -56,7 +56,10 @@ export function PermissionProvider({ children, userRole }) {
     if (userRole?.toLowerCase() === 'admin') return true; // Admin has override
 
     const modPerms = permissions[module];
-    if (!modPerms) return false;
+    if (!modPerms) {
+      if (module === 'attendance' || module === 'calendar' || module === 'leaves') return true; // Default access for all logged-in users
+      return false;
+    }
 
     const level = modPerms[action];
     return level === 'All' || level === 'Self';
@@ -83,6 +86,7 @@ export function PermissionProvider({ children, userRole }) {
 
   const getLevel = (module, action) => {
     if (userRole?.toLowerCase() === 'admin') return 'All';
+    if ((module === 'attendance' || module === 'calendar') && !permissions?.[module]) return 'All';
     return permissions?.[module]?.[action] || 'None';
   };
 

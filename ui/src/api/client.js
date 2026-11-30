@@ -22,9 +22,37 @@ const getHeaders = (customHeaders = {}) => {
 // In-flight GET request deduplication map to prevent redundant concurrent fetches
 const pendingRequests = new Map();
 
-export const api = {
+// Client-side short-term response cache for instant navigation between modules
+const clientCache = new Map();
+const CACHE_TTL_MS = 20000; // 20 seconds
 
-  async get(route) {
+export const clearClientCache = (keyPrefix = null) => {
+  if (!keyPrefix) {
+    clientCache.clear();
+  } else {
+    for (const key of clientCache.keys()) {
+      if (key.startsWith(keyPrefix)) {
+        clientCache.delete(key);
+      }
+    }
+  }
+};
+
+export const api = {
+  clearCache: clearClientCache,
+
+  async get(route, options = {}) {
+    const isFresh = options.fresh === true;
+
+    // Check client memory cache first for instant render
+    if (!isFresh && clientCache.has(route)) {
+      const entry = clientCache.get(route);
+      if (Date.now() - entry.timestamp < CACHE_TTL_MS) {
+        return entry.data;
+      }
+      clientCache.delete(route);
+    }
+
     if (pendingRequests.has(route)) {
       return pendingRequests.get(route);
     }
@@ -39,7 +67,9 @@ export const api = {
           const errorData = await res.json().catch(() => ({}));
           throw new Error(errorData.details || errorData.error || `GET ${route} failed: ${res.status}`);
         }
-        return await res.json();
+        const data = await res.json();
+        clientCache.set(route, { data, timestamp: Date.now() });
+        return data;
       } finally {
         pendingRequests.delete(route);
       }
@@ -51,6 +81,7 @@ export const api = {
 
   async post(route, body) {
     pendingRequests.clear();
+    clientCache.clear();
     const res = await fetch(`${BASE_URL}${route}`, {
       method: 'POST',
       headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -65,6 +96,7 @@ export const api = {
 
   async put(route, body) {
     pendingRequests.clear();
+    clientCache.clear();
     const res = await fetch(`${BASE_URL}${route}`, {
       method: 'PUT',
       headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -79,6 +111,7 @@ export const api = {
 
   async delete(route) {
     pendingRequests.clear();
+    clientCache.clear();
     const res = await fetch(`${BASE_URL}${route}`, {
       method: 'DELETE',
       headers: getHeaders()

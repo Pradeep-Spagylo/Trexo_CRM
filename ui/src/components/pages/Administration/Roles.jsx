@@ -24,10 +24,32 @@ const ARCHIVE_ACTIONS = [
   { id: 'delete',  label: 'Delete' },
 ];
 
+const LEAVE_ACTIONS = [
+  { id: 'view',   label: 'View Leave Balances (All / Self)' },
+  { id: 'create', label: 'Apply / Assign Leave' },
+  { id: 'edit',   label: 'Approve / Reject Leave' },
+  { id: 'delete', label: 'Cancel / Delete Request' },
+];
+
+const ATTENDANCE_ACTIONS = [
+  { id: 'view',   label: 'View Attendance Logs (All / Self)' },
+  { id: 'create', label: 'Punch In / Punch Out' },
+  { id: 'edit',   label: 'Manual Entry & Edit' },
+  { id: 'delete', label: 'Delete Punch Record' },
+];
+
+const CALENDAR_ACTIONS = [
+  { id: 'view',   label: 'View Calendar & Holidays' },
+  { id: 'edit',   label: 'Manage Public Holidays (Override Working Days)' },
+];
+
 const getActionsForModule = (modId) => {
   if (modId === 'reports') return REPORT_ACTIONS;
   if (modId === 'archive') return ARCHIVE_ACTIONS;
   if (modId === 'dashboard') return ACTIONS.filter(a => a.id === 'view');
+  if (modId === 'leaves') return LEAVE_ACTIONS;
+  if (modId === 'attendance') return ATTENDANCE_ACTIONS;
+  if (modId === 'calendar') return CALENDAR_ACTIONS;
   return ACTIONS;
 };
 
@@ -37,6 +59,9 @@ const MODULES = [
   { id: 'taskGroups', label: 'Task Groups' },
   { id: 'projects', label: 'Projects' },
   { id: 'teams', label: 'My Team' },
+  { id: 'attendance', label: 'Attendance' },
+  { id: 'leaves', label: 'Leaves' },
+  { id: 'calendar', label: 'Calendar' },
   { id: 'estimations', label: 'Estimations' },
   { id: 'reports', label: 'Reports' },
   { id: 'clients', label: 'Clients' },
@@ -46,14 +71,14 @@ const MODULES = [
 ];
 
 export default function Roles() {
-  const [roles, setRoles] = useState(['Admin']);
+  const [roles, setRoles] = useState(['Admin', 'Team Lead', 'Employee', 'Intern']);
   const [selectedRole, setSelectedRole] = useState('Admin');
   const [loading, setLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newRoleName, setNewRoleName] = useState('');
-  const [expandedModules, setExpandedModules] = useState(['dashboard', 'tasks']); // Default some expanded
+  const [expandedModules, setExpandedModules] = useState(['dashboard', 'tasks', 'leaves', 'attendance', 'calendar']); // Default some expanded
   const { alert, confirm } = useAlert();
   
   // Initial default permissions
@@ -65,8 +90,15 @@ export default function Roles() {
   const [permissions, setPermissions] = useState({
     Admin: MODULES.reduce((acc, m) => ({
       ...acc,
-      [m.id]: ACTIONS.reduce((aacc, a) => ({ ...aacc, [a.id]: 'All' }), {})
+      [m.id]: getActionsForModule(m.id).reduce((aacc, a) => ({ ...aacc, [a.id]: 'All' }), {})
     }), {}),
+    'Team Lead': {
+      leaves: { view: 'All', create: 'Self', edit: 'None', delete: 'None' },
+      attendance: { view: 'Self', create: 'Self', edit: 'None', delete: 'None' },
+      calendar: { view: 'All', edit: 'None' },
+      tasks: { view: 'All', create: 'All', edit: 'All', delete: 'Self' },
+      dashboard: { view: 'All' }
+    }
   });
 
   const fetchPermissions = async () => {
@@ -75,7 +107,7 @@ export default function Roles() {
       const data = await api.get('/roles/permissions');
       if (data) {
         const remotePerms = {};
-        const remoteRoles = ['Admin'];
+        const remoteRoles = ['Admin', 'Team Lead', 'Employee', 'Intern'];
         
         data.forEach(item => {
           remotePerms[item.role] = item.data;
@@ -84,7 +116,19 @@ export default function Roles() {
           }
         });
 
-        remoteRoles.sort((a, b) => a.localeCompare(b));
+        // Ensure Team Lead has view all leaves by default if not set
+        if (!remotePerms['Team Lead']) {
+          remotePerms['Team Lead'] = {
+            leaves: { view: 'All', create: 'Self', edit: 'None', delete: 'None' },
+            attendance: { view: 'Self', create: 'Self', edit: 'None', delete: 'None' },
+            calendar: { view: 'All', edit: 'None' },
+            tasks: { view: 'All', create: 'All', edit: 'All', delete: 'Self' },
+            dashboard: { view: 'All' }
+          };
+        } else if (!remotePerms['Team Lead'].leaves) {
+          remotePerms['Team Lead'].leaves = { view: 'All', create: 'Self', edit: 'None', delete: 'None' };
+        }
+
         setPermissions(prev => ({ ...prev, ...remotePerms }));
         setRoles(remoteRoles);
       }
