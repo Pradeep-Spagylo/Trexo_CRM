@@ -510,6 +510,7 @@ export default function Projects({ user, isActive = true, initialSelectedProject
         fetchProjectDetail(proj.id);
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialProjectName, projects, onProjectSelect]);
 
   // Synchronize detailTab state on browser navigation (e.g. Back/Forward)
@@ -550,7 +551,11 @@ export default function Projects({ user, isActive = true, initialSelectedProject
     if (!projectId) return null;
     if (!silent) setDetailLoading(true);
     try {
-      const detail = await api.get(`/projects/${encodeURIComponent(projectId)}`);
+      const [detail, userData] = await Promise.all([
+        api.get(`/projects/${encodeURIComponent(projectId)}`),
+        users.length === 0 ? api.get('/users') : Promise.resolve(null)
+      ]);
+      if (userData) setUsers(userData);
       if (detail) {
         setSelectedProject(detail);
         setProjects(prev => prev.map(p => (p.id === detail.id ? { ...p, ...detail } : p)));
@@ -581,13 +586,11 @@ export default function Projects({ user, isActive = true, initialSelectedProject
     }
     if (!silent) setLoading(true);
     try {
-      const [projData, userData, clientData] = await Promise.all([
+      const [projData, clientData] = await Promise.all([
         api.get('/projects'),
-        api.get('/users'),
         api.get('/clients')
       ]);
       setProjects(projData || []);
-      setUsers(userData || []);
       setClients(clientData || []);
       if (currentView === 'detail' && selectedProject?.id) {
         fetchProjectDetail(selectedProject.id, true);

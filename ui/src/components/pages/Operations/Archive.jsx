@@ -34,7 +34,7 @@ export default function Archive({ user, isActive = true }) {
   const fetchArchivedTasks = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const data = await api.get('/tasks');
+      const data = await api.get('/tasks?status=Archived&compact=true');
       const all = data || [];
       const archived = all.filter(t => t.status === 'Archived' || t.status === 'Archive');
       setTasks(archived);

@@ -117,6 +117,36 @@ const TASK_LIST_SELECT = {
   parentId: true
 };
 
+// Ultra-light projection for list views (omits description, recurrence, and detail-only billing/client fields)
+const {
+  description: _omitDesc,
+  clientId: _omitClientId,
+  assignedDate: _omitAssignedDate,
+  isBillable: _omitIsBillable,
+  billableAmount: _omitBillableAmt,
+  employeeHours: _omitEmpHrs,
+  recurringTemplateId: _omitRecTpl,
+  recurrenceFrequency: _omitRecFreq,
+  recurrenceDetail: _omitRecDet,
+  nextOccurrence: _omitNextOcc,
+  lastOccurrence: _omitLastOcc,
+  ...TASK_COMPACT_SELECT
+} = TASK_LIST_SELECT;
+
+// Minimal projection for Dashboard summary views
+const TASK_DASHBOARD_SELECT = {
+  id: true,
+  taskNo: true,
+  title: true,
+  taskType: true,
+  projectId: true,
+  assignees: true,
+  dueDate: true,
+  status: true,
+  priority: true,
+  parentId: true
+};
+
 // Kept as a no-op helper so existing callers stay compatible; GET endpoints always return live DB data
 function clearApiCache() {}
 
@@ -299,9 +329,6 @@ if (!process.env.VERCEL) {
     } catch (e) {
       console.warn('[Self-Healing] Database clean empty client ID warning:', e.message);
     }
-    })
-    .then(() => {
-      warmApiCache();
     })
     .catch(console.error);
 }
@@ -1315,9 +1342,6 @@ app.get('/api/projects', async (req, res) => {
     }
 
     const projects = await prisma.project.findMany({
-      include: {
-        _count: { select: { taskLists: true, queries: true, attachments: true, tasks: true } }
-      },
       orderBy: { createdAt: 'desc' }
     });
     res.json(projects);
@@ -1529,29 +1553,31 @@ app.get('/api/task-lists', async (req, res) => {
       return res.json(mapped);
     }
 
-    const [taskLists, allProjects, activeCountsByList, unassignedCountsByProj] = await Promise.all([
+    const [taskLists, allProjects, taskGroupCounts] = await Promise.all([
       prisma.taskList.findMany({
         include: { project: { select: { id: true, name: true } } },
         orderBy: { createdAt: 'desc' }
       }),
       prisma.project.findMany({ select: { id: true, name: true, createdAt: true } }),
       prisma.task.groupBy({
-        by: ['taskListId'],
-        where: { taskListId: { not: null }, ...ACTIVE_GROUP_TASK_FILTER },
-        _count: { _all: true }
-      }),
-      prisma.task.groupBy({
-        by: ['projectId'],
-        where: {
-          projectId: { not: null },
-          OR: [{ taskListId: null }, { taskListId: '' }, { taskListId: { startsWith: 'gen_' } }],
-          ...ACTIVE_GROUP_TASK_FILTER
-        },
+        by: ['projectId', 'taskListId'],
+        where: ACTIVE_GROUP_TASK_FILTER,
         _count: { _all: true }
       })
     ]);
 
-    const countByListMap = new Map(activeCountsByList.map(r => [r.taskListId, r._count._all]));
+    const countByListMap = new Map();
+    const unassignedByProjMap = new Map();
+    taskGroupCounts.forEach(row => {
+      const cnt = row._count?._all || 0;
+      const tid = row.taskListId;
+      if (tid && tid !== '' && !String(tid).startsWith('gen_')) {
+        countByListMap.set(tid, (countByListMap.get(tid) || 0) + cnt);
+      } else if (row.projectId) {
+        unassignedByProjMap.set(row.projectId, (unassignedByProjMap.get(row.projectId) || 0) + cnt);
+      }
+    });
+
     const mapped = taskLists.map(list => {
       const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(id => id.trim()).filter(Boolean) : [];
       return {
@@ -1563,10 +1589,8 @@ app.get('/api/task-lists', async (req, res) => {
     });
 
     const projectMap = new Map(allProjects.map(p => [p.id, p]));
-    unassignedCountsByProj.forEach(row => {
-      const projId = row.projectId;
+    unassignedByProjMap.forEach((cnt, projId) => {
       const proj = projectMap.get(projId);
-      const cnt = row._count?._all || 0;
       if (proj && cnt > 0) {
         const genId = `gen_${projId}`;
         const existingList = mapped.find(l => l.id === genId || (l.projectId === projId && l.name === 'General Tasks'));
@@ -1783,7 +1807,7 @@ app.get('/api/tasks/check-recurring', async (req, res) => {
   }
 });
 
-// 7. Tasks (List projection without heavy attachment blobs; full details fetched on click via /api/tasks/:idOrDisplayId)
+// 7. Tasks (List projection without heavy attachment blobs; supports scope=dashboard, status=Archived, excludeArchived=true, compact=true)
 app.get('/api/tasks', async (req, res) => {
   try {
     const now = Date.now();
@@ -1793,14 +1817,51 @@ app.get('/api/tasks', async (req, res) => {
       checkAndGenerateRecurringTasks().catch(err => console.error('[Recurring Task Check Error]:', err));
     }
 
-    const { projectId, taskListId } = req.query;
+    const { projectId, taskListId, status, excludeArchived, scope, compact, userScope, userName } = req.query;
+    const where = {};
+    if (projectId) where.projectId = String(projectId);
+    if (taskListId) where.taskListId = String(taskListId);
+
+    if (userScope) {
+      const scopeId = String(userScope).trim();
+      const scopeName = userName ? String(userName).trim() : '';
+      where.AND = where.AND || [];
+      where.AND.push({
+        OR: [
+          { assignees: { contains: scopeId, mode: 'insensitive' } },
+          { creatorId: scopeId },
+          ...(scopeName ? [{ createdBy: { equals: scopeName, mode: 'insensitive' } }] : [])
+        ]
+      });
+    }
+
+    if (scope === 'dashboard') {
+      where.OR = [
+        { status: null },
+        { status: { notIn: ['Archived', 'Archive', 'Delivered', 'Prod Verified', 'Not an issue'] } }
+      ];
+      const tasks = await prisma.task.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        select: TASK_DASHBOARD_SELECT
+      });
+      return res.json(tasks);
+    }
+
+    if (status === 'Archived') {
+      where.status = { in: ['Archived', 'Archive'] };
+    } else if (excludeArchived === 'true') {
+      where.OR = [
+        { status: null },
+        { status: { notIn: ['Archived', 'Archive'] } }
+      ];
+    }
+
+    const baseSelect = compact === 'true' ? TASK_COMPACT_SELECT : TASK_LIST_SELECT;
     const tasks = await prisma.task.findMany({
-      where: {
-        ...(projectId && { projectId: String(projectId) }),
-        ...(taskListId && { taskListId: String(taskListId) })
-      },
+      where,
       orderBy: { createdAt: 'desc' },
-      select: { ...TASK_LIST_SELECT, projectRef: { select: { name: true } } }
+      select: { ...baseSelect, projectRef: { select: { name: true } } }
     });
     const result = tasks.map(({ projectRef, ...t }) => ({
       ...t,
@@ -2462,7 +2523,8 @@ app.put('/api/worklogs/:logId', async (req, res) => {
 
 app.get('/api/worklogs', async (req, res) => {
   try {
-    const { startDate, endDate, userId, includeCalls } = req.query;
+    const { startDate, endDate, userId, includeCalls, compact } = req.query;
+    const isCompact = compact === 'true';
     const where = {};
     if (startDate || endDate) {
       where.logDate = {};
@@ -2479,11 +2541,20 @@ app.get('/api/worklogs', async (req, res) => {
     if (includeCalls !== 'true') {
       where.task = { taskType: { not: 'calls/meetings' } };
     }
-    const logs = await prisma.workLog.findMany({
-      where,
-      include: { user: true, task: { select: { id: true, title: true, status: true, taskType: true, estimatedHours: true, approvedHours: true, actualHours: true } } },
-      orderBy: { logDate: 'desc' }
-    });
+    const logs = isCompact
+      ? await prisma.workLog.findMany({
+          where,
+          select: { id: true, taskId: true, userId: true, hoursWorked: true },
+          orderBy: { logDate: 'desc' }
+        })
+      : await prisma.workLog.findMany({
+          where,
+          include: {
+            user: { select: { id: true, firstName: true, lastName: true, fullName: true, email: true, role: true } },
+            task: { select: { id: true, title: true, status: true, taskType: true, estimatedHours: true, approvedHours: true, actualHours: true } }
+          },
+          orderBy: { logDate: 'desc' }
+        });
     res.json(logs);
   } catch (error) {
     console.error('GET /api/worklogs error:', error);
@@ -2829,14 +2900,40 @@ app.delete('/api/clients/:id', async (req, res) => {
   }
 });
 
-// 9b. Estimations
+// 9b. Estimations (List summary first; full estimation details fetched on click via /api/estimations/:id)
 app.get('/api/estimations', async (req, res) => {
   try {
     const estimations = await prisma.estimation.findMany({
-      include: { clientRef: true, projectRef: true, taskRef: true },
+      select: {
+        id: true,
+        estimationNo: true,
+        taskName: true,
+        estimatedHours: true,
+        client: true,
+        clientId: true,
+        projectId: true,
+        status: true,
+        taskId: true,
+        createdAt: true,
+        clientRef: { select: { id: true, name: true, company: true } },
+        projectRef: { select: { id: true, name: true } }
+      },
       orderBy: { createdAt: 'desc' }
     });
     res.json(estimations);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/estimations/:id', async (req, res) => {
+  try {
+    const estimation = await prisma.estimation.findUnique({
+      where: { id: req.params.id },
+      include: { clientRef: true, projectRef: true, taskRef: true }
+    });
+    if (!estimation) return res.status(404).json({ error: 'Estimation not found' });
+    res.json(estimation);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2996,75 +3093,88 @@ const syncReportsTable = async () => {
   }
 };
 
+async function fetchDeliveredReportRows({ startDate, endDate, project, assignee, client }) {
+  const whereClause = {
+    status: 'Delivered',
+    deliveredDate: { gte: startDate, lte: endDate }
+  };
+
+  if (assignee && assignee !== 'All Assignees') {
+    whereClause.assignees = { contains: assignee, mode: 'insensitive' };
+  }
+  if (project && project !== 'All Projects') {
+    whereClause.projectRef = { name: project };
+  }
+  if (client && client !== 'All Clients') {
+    whereClause.OR = [{ clientId: client }, { projectRef: { clientId: client } }];
+  }
+
+  const tasks = await prisma.task.findMany({
+    where: whereClause,
+    orderBy: { deliveredDate: 'desc' },
+    select: {
+      id: true,
+      taskNo: true,
+      parentId: true,
+      title: true,
+      taskListId: true,
+      taskList: { select: { name: true } },
+      projectId: true,
+      assignees: true,
+      deliveredDate: true,
+      approvedHours: true,
+      actualHours: true,
+      projectRef: { select: { name: true, clientRef: { select: { company: true, name: true } } } },
+      clientRef: { select: { company: true, name: true } }
+    }
+  });
+
+  if (tasks.length === 0) return [];
+
+  const taskIds = tasks.map(t => t.id);
+  const workLogs = await prisma.workLog.findMany({
+    where: { taskId: { in: taskIds }, isBilled: false },
+    select: { taskId: true, hoursWorked: true }
+  });
+  const timeSpentMap = {};
+  workLogs.forEach(l => { timeSpentMap[l.taskId] = (timeSpentMap[l.taskId] || 0) + (l.hoursWorked || 0); });
+
+  return tasks.map(t => {
+    const resolvedClient = t.clientRef || t.projectRef?.clientRef;
+    const companyName = resolvedClient ? (resolvedClient.company || resolvedClient.name) : null;
+    return {
+      id: t.id,
+      taskNo: t.taskNo,
+      parentId: t.parentId || null,
+      title: t.title,
+      taskGroupName: t.taskList?.name || null,
+      taskListId: t.taskListId || null,
+      projectName: t.projectRef?.name || null,
+      projectId: t.projectId,
+      assignees: t.assignees,
+      deliveredDate: t.deliveredDate,
+      clientRef: companyName ? { company: companyName } : null,
+      taskApprovedHours: t.approvedHours || 0.0,
+      taskActualHours: t.actualHours || 0.0,
+      timeSpent: timeSpentMap[t.id] || 0
+    };
+  });
+}
+
 // 10. Reports
 app.get('/api/reports/monthly', async (req, res) => {
   try {
     const { month, year, project, assignee, client } = req.query;
-    
-    await syncReportsTable();
-
     const currentDate = new Date();
     const targetMonth = month ? parseInt(month) - 1 : currentDate.getMonth();
     const targetYear = year ? parseInt(year) : currentDate.getFullYear();
-    
+
     const startDate = new Date(targetYear, targetMonth, 1);
     const endDate = new Date(targetYear, targetMonth + 1, 0, 23, 59, 59, 999);
-    
-    const whereClause = {
-      deliveredDate: {
-        gte: startDate,
-        lte: endDate,
-      }
-    };
 
-    if (assignee && assignee !== 'All Assignees') {
-      whereClause.assignees = { contains: assignee, mode: 'insensitive' };
-    }
-    if (project && project !== 'All Projects') {
-      whereClause.projectName = project;
-    }
-    if (client && client !== 'All Clients') {
-      whereClause.clientId = client;
-    }
-
-    const reportRecords = await prisma.report.findMany({
-      where: whereClause,
-      orderBy: { deliveredDate: 'desc' }
-    });
-
-    const taskIds = reportRecords.map(r => r.id);
-    const [dbTasks, workLogs] = await Promise.all([
-      prisma.task.findMany({ 
-        where: { id: { in: taskIds } }, 
-        select: { id: true, parentId: true, taskListId: true, taskList: { select: { name: true } } } 
-      }),
-      prisma.workLog.findMany({ where: { taskId: { in: taskIds }, isBilled: false } })
-    ]);
-    const taskParentMap = new Map(dbTasks.map(t => [t.id, t.parentId]));
-    const taskGroupMap = new Map(dbTasks.map(t => [t.id, t.taskList?.name || null]));
-    const taskListIdMap = new Map(dbTasks.map(t => [t.id, t.taskListId || null]));
-    const timeSpentMap = {};
-    workLogs.forEach(l => { timeSpentMap[l.taskId] = (timeSpentMap[l.taskId] || 0) + (l.hoursWorked || 0); });
-
-    const mapped = reportRecords.map(r => ({
-      id: r.id,
-      taskNo: r.taskNo,
-      parentId: taskParentMap.get(r.id) || null,
-      title: r.title,
-      taskGroupName: taskGroupMap.get(r.id) || null,
-      taskListId: taskListIdMap.get(r.id) || null,
-      projectName: r.projectName,
-      projectId: r.projectId,
-      assignees: r.assignees,
-      deliveredDate: r.deliveredDate,
-      clientRef: r.companyName ? { company: r.companyName } : null,
-      taskApprovedHours: r.billableHours,
-      taskActualHours: r.alreadyBilled,
-      timeSpent: timeSpentMap[r.id] || 0,
-      workLogPeriodString: `${month || (targetMonth + 1)}/${year || targetYear}`
-    }));
-
-    res.json(mapped);
+    const rows = await fetchDeliveredReportRows({ startDate, endDate, project, assignee, client });
+    const periodStr = `${month || (targetMonth + 1)}/${year || targetYear}`;
+    res.json(rows.map(r => ({ ...r, workLogPeriodString: periodStr })));
   } catch (error) {
     console.error('GET /api/reports/monthly error:', error);
     res.status(500).json({ error: error.message });
@@ -3075,70 +3185,16 @@ app.get('/api/reports/monthly', async (req, res) => {
 app.get('/api/reports/range', async (req, res) => {
   try {
     const { startDate, endDate, project, assignee, client } = req.query;
-    
+
     if (!startDate || !endDate) {
       return res.status(400).json({ error: 'startDate and endDate are required' });
     }
-    
-    await syncReportsTable();
 
     const start = new Date(startDate);
     const end = new Date(endDate);
-    
-    const whereClause = {
-      deliveredDate: {
-        gte: start,
-        lte: end,
-      }
-    };
 
-    if (assignee && assignee !== 'All Assignees') {
-      whereClause.assignees = { contains: assignee, mode: 'insensitive' };
-    }
-    if (project && project !== 'All Projects') {
-      whereClause.projectName = project;
-    }
-    if (client && client !== 'All Clients') {
-      whereClause.clientId = client;
-    }
-
-    const reportRecords = await prisma.report.findMany({
-      where: whereClause,
-      orderBy: { deliveredDate: 'desc' }
-    });
-
-    const taskIds = reportRecords.map(r => r.id);
-    const [dbTasks, workLogs] = await Promise.all([
-      prisma.task.findMany({ 
-        where: { id: { in: taskIds } }, 
-        select: { id: true, parentId: true, taskListId: true, taskList: { select: { name: true } } } 
-      }),
-      prisma.workLog.findMany({ where: { taskId: { in: taskIds }, isBilled: false } })
-    ]);
-    const taskParentMap = new Map(dbTasks.map(t => [t.id, t.parentId]));
-    const taskGroupMap = new Map(dbTasks.map(t => [t.id, t.taskList?.name || null]));
-    const taskListIdMap = new Map(dbTasks.map(t => [t.id, t.taskListId || null]));
-    const timeSpentMap = {};
-    workLogs.forEach(l => { timeSpentMap[l.taskId] = (timeSpentMap[l.taskId] || 0) + (l.hoursWorked || 0); });
-
-    const mapped = reportRecords.map(r => ({
-      id: r.id,
-      taskNo: r.taskNo,
-      parentId: taskParentMap.get(r.id) || null,
-      title: r.title,
-      taskGroupName: taskGroupMap.get(r.id) || null,
-      taskListId: taskListIdMap.get(r.id) || null,
-      projectName: r.projectName,
-      projectId: r.projectId,
-      assignees: r.assignees,
-      deliveredDate: r.deliveredDate,
-      clientRef: r.companyName ? { company: r.companyName } : null,
-      taskApprovedHours: r.billableHours,
-      taskActualHours: r.alreadyBilled,
-      timeSpent: timeSpentMap[r.id] || 0
-    }));
-
-    res.json(mapped);
+    const rows = await fetchDeliveredReportRows({ startDate: start, endDate: end, project, assignee, client });
+    res.json(rows);
   } catch (error) {
     console.error('GET /api/reports/range error:', error);
     res.status(500).json({ error: error.message });
@@ -3193,7 +3249,10 @@ app.get('/api/reports/status-based', async (req, res) => {
     const workLogWhere = { logDate: { gte: startDate, lte: endDate } };
     if (assignee && assignee !== 'All Assignees') workLogWhere.userId = assignee;
 
-    const workLogs = await prisma.workLog.findMany({ where: workLogWhere });
+    const workLogs = await prisma.workLog.findMany({
+      where: workLogWhere,
+      select: { taskId: true, userId: true, hoursWorked: true }
+    });
 
     if (workLogs.length === 0) return res.json([]);
 
@@ -3221,7 +3280,19 @@ app.get('/api/reports/status-based', async (req, res) => {
 
     const tasks = await prisma.task.findMany({
       where: taskWhere,
-      include: { projectRef: { select: { name: true } } },
+      select: {
+        id: true,
+        taskNo: true,
+        parentId: true,
+        title: true,
+        status: true,
+        approvedHours: true,
+        estimatedHours: true,
+        dueDate: true,
+        priority: true,
+        taskType: true,
+        projectRef: { select: { name: true } }
+      },
     });
 
     // ── Step 4: build result sorted by timeSpent desc ─────────────────────────
@@ -3255,20 +3326,10 @@ app.get('/api/reports/status-based', async (req, res) => {
   }
 });
 
-// 13. Role Permissions
-let rolePermissionsCache = null;
-let rolePermissionsCacheTime = 0;
-const CACHE_TTL_MS = 15000; // 15s in-memory cache
-
+// 13. Role Permissions (always live DB data across local & Vercel instances)
 app.get('/api/roles/permissions', async (req, res) => {
   try {
-    const now = Date.now();
-    if (rolePermissionsCache && (now - rolePermissionsCacheTime < CACHE_TTL_MS)) {
-      return res.json(rolePermissionsCache);
-    }
     const perms = await prisma.rolePermission.findMany();
-    rolePermissionsCache = perms;
-    rolePermissionsCacheTime = now;
     res.json(perms);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3278,7 +3339,6 @@ app.get('/api/roles/permissions', async (req, res) => {
 app.post('/api/roles/permissions', async (req, res) => {
   const { role, data } = req.body;
   try {
-    rolePermissionsCache = null; // Invalidate cache
     const perm = await prisma.rolePermission.upsert({
       where: { role },
       update: { data },
@@ -3294,7 +3354,6 @@ app.delete('/api/roles/permissions/:role', async (req, res) => {
   const { role } = req.params;
   console.log(`Deleting role: ${role}`);
   try {
-    rolePermissionsCache = null; // Invalidate cache
     await prisma.rolePermission.deleteMany({
       where: { role }
     });
@@ -4092,7 +4151,7 @@ app.listen(PORT, async () => {
   console.log(`Server is running on http://localhost:${PORT}`);
   await fixDuplicateTaskNumbers();
   await checkAndGenerateRecurringTasks();
-  setInterval(checkAndGenerateRecurringTasks, 10000); // Check every 10 seconds
+  setInterval(checkAndGenerateRecurringTasks, 300000); // Check every 5 minutes without hammering DB
 });
 
 module.exports = app;

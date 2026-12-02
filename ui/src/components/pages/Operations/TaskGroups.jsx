@@ -443,12 +443,9 @@ export default function TaskGroups({ user, isActive = true, onBack }) {
       setUsers(usersData || []);
 
       const currentExpanded = expandedListIdsRef.current;
-      let toLoadIds = [...currentExpanded];
-      if (!silent && listsData && listsData.length > 0 && currentExpanded.length === 0) {
-        setExpandedListIds([listsData[0].id]);
-        toLoadIds = [listsData[0].id];
+      if (currentExpanded.length > 0) {
+        currentExpanded.forEach(gid => fetchGroupTasks(gid));
       }
-      toLoadIds.forEach(gid => fetchGroupTasks(gid));
     } catch (error) {
       console.error('Error fetching task groups data:', error);
       if (!silent) toast('Failed to load data', 'error');

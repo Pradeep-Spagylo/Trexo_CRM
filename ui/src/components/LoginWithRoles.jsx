@@ -634,18 +634,13 @@ function MobileHomeDashboard({ user, todayCount, overdueCount, myTasksCount, pri
         return data;
       };
 
-      const [lists, tasks, projects, clients, users] = await Promise.all([
-        fetchRoute('GET /task-lists', '/task-lists'),
-        fetchRoute('GET /tasks', '/tasks'),
-        fetchRoute('GET /projects', '/projects'),
-        fetchRoute('GET /clients', '/clients'),
-        fetchRoute('GET /users', '/users')
+      const [tasks, projects] = await Promise.all([
+        fetchRoute('GET /tasks', '/tasks?scope=dashboard'),
+        fetchRoute('GET /projects', '/projects')
       ]);
 
       setAllTasks(tasks || []);
       setAllProjects(projects || []);
-      setAllClients(clients || []);
-      setAllUsers(users || []);
 
         const m0 = performance.now();
         // Filter tasks to only those assigned to the logged-in user
@@ -718,11 +713,7 @@ function MobileHomeDashboard({ user, todayCount, overdueCount, myTasksCount, pri
 
         const projCounts = {};
         activeMyTasks.forEach(t => {
-          let projId = t.projectId;
-          if (!projId && t.taskListId) {
-            const list = (lists || []).find(l => l.id === t.taskListId);
-            if (list) projId = list.projectId;
-          }
+          const projId = t.projectId;
           const key = projId || '__personal__';
           projCounts[key] = (projCounts[key] || 0) + 1;
         });
@@ -846,7 +837,11 @@ function MobileHomeDashboard({ user, todayCount, overdueCount, myTasksCount, pri
           className="mhd-search-input"
           value={searchQuery}
           onChange={e => { setSearchQuery(e.target.value); setShowSearchResults(true); }}
-          onFocus={() => setShowSearchResults(true)}
+          onFocus={() => {
+            setShowSearchResults(true);
+            if (allClients.length === 0) api.get('/clients').then(d => setAllClients(d || [])).catch(() => {});
+            if (allUsers.length === 0) api.get('/users').then(d => setAllUsers(d || [])).catch(() => {});
+          }}
           onBlur={() => setTimeout(() => setShowSearchResults(false), 250)}
           placeholder="Search tasks, projects, clients..."
         />
@@ -967,15 +962,14 @@ function AdminDashboard({ user, onLogout, setActiveTab, handleTaskClick, isActiv
     const methodTimings = [];
 
     try {
-      const tTasks = performance.now();
-      const allTasksRaw = await api.get('/tasks').catch(() => []);
-      const dTasks = Number((performance.now() - tTasks).toFixed(2));
-      apiTimings.push({ name: 'GET /tasks', duration: dTasks, items: (allTasksRaw || []).length });
-
-      const tProj = performance.now();
-      const projectsData = await api.get('/projects').catch(() => []);
-      const dProj = Number((performance.now() - tProj).toFixed(2));
-      apiTimings.push({ name: 'GET /projects', duration: dProj, items: (projectsData || []).length });
+      const tParallel = performance.now();
+      const [allTasksRaw, projectsData] = await Promise.all([
+        api.get('/tasks?scope=dashboard').catch(() => []),
+        api.get('/projects').catch(() => [])
+      ]);
+      const dParallel = Number((performance.now() - tParallel).toFixed(2));
+      apiTimings.push({ name: 'GET /tasks?scope=dashboard', duration: dParallel, items: (allTasksRaw || []).length });
+      apiTimings.push({ name: 'GET /projects', duration: dParallel, items: (projectsData || []).length });
 
         const allTasks = allTasksRaw || [];
         setProjects(projectsData || []);
@@ -1242,7 +1236,7 @@ function EmployeeDashboard({ user, onLogout, setActiveTab, handleTaskClick, isAc
         const userName = (user.fullName || user.firstName || '').trim().toLowerCase();
 
         const tTasks = performance.now();
-        const allTasks = await api.get('/tasks').catch(() => []);
+        const allTasks = await api.get('/tasks?scope=dashboard').catch(() => []);
         const dTasks = Number((performance.now() - tTasks).toFixed(2));
         apiTimings.push({ name: 'GET /tasks', duration: dTasks, items: (allTasks || []).length });
 
