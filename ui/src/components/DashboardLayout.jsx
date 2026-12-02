@@ -635,6 +635,7 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
             <Projects
               key={projectsKey}
               user={user}
+              isActive={isTabActive}
               initialSelectedProject={searchSelectedProject}
               onClearInitialProject={() => setSearchSelectedProject(null)}
               onNavigateToTasks={(taskData) => navigateToTaskDetail(taskData, 'projects')}
@@ -653,9 +654,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <Estimations key={estimationsKey} user={user} />;
+          return <Estimations key={estimationsKey} user={user} isActive={isTabActive} />;
         case 'clients':
           if (!can('clients', 'view') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -664,9 +665,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <Clients key={clientsKey} user={user} />;
+          return <Clients key={clientsKey} user={user} isActive={isTabActive} />;
         case 'track-team':
           if (!can('teams', 'view') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -675,9 +676,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <TrackTeam key={trackTeamKey} user={user} onMemberClick={(member) => {
+          return <TrackTeam key={trackTeamKey} user={user} isActive={isTabActive} onMemberClick={(member) => {
               setTeamMemberAssigneeFilter(member.id);
               setActiveTab('tasks');
             }} />;
@@ -689,12 +690,13 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
           return (
             <Tasks
               key={tasksKey}
               user={user}
+              isActive={isTabActive}
               initialSelectedTask={searchSelectedTask}
               onClearInitialTask={() => setSearchSelectedTask(null)}
               onDetailViewChange={(open) => setIsTaskDetailOpen(open)}
@@ -719,9 +721,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <TaskGroups key={taskGroupsKey} user={user} onBack={() => setActiveTab('tasks')} />;
+          return <TaskGroups key={taskGroupsKey} user={user} isActive={isTabActive} onBack={() => setActiveTab('tasks')} />;
         case 'archive':
           if (!can('archive', 'view') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -730,9 +732,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <Archive user={user} />;
+          return <Archive user={user} isActive={isTabActive} />;
         case 'users':
           if (!can('users', 'view') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -741,9 +743,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <Users key={usersKey} user={user} onAddUser={() => setActiveTab('add-user')} onEditUser={(u) => { setUserToEdit(u); setActiveTab('edit-user'); }} />;
+          return <Users key={usersKey} user={user} isActive={isTabActive} onAddUser={() => setActiveTab('add-user')} onEditUser={(u) => { setUserToEdit(u); setActiveTab('edit-user'); }} />;
         case 'roles':
           if (!can('roles', 'view') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -752,9 +754,9 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setSearchSelectedTask(taskData);
               setIsTaskDetailOpen(true);
               setActiveTab('tasks');
-            });
+            }, isTabActive);
           }
-          return <Roles key={rolesKey} user={user} />;
+          return <Roles key={rolesKey} user={user} isActive={isTabActive} />;
         case 'add-user':
           if (!can('users', 'create') && user?.role?.toLowerCase() !== 'admin') {
             return renderOverview(setActiveTab, (taskData) => {
@@ -776,7 +778,7 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
               setActiveTab('tasks');
             });
           }
-          return <EditUser userToEdit={userToEdit} onBack={() => setActiveTab('users')} />;
+          return <EditUser key={userToEdit?.id || 'edit-user'} userToEdit={userToEdit} onBack={() => setActiveTab('users')} />;
         case 'timesheet-overall':
           if (!canReport('timesheet-overall')) return renderOverview(setActiveTab, (taskData) => { const displayId = getDisplayId(taskData); setSelectedTaskId(displayId); setSearchSelectedTask(taskData); setIsTaskDetailOpen(true); setActiveTab('tasks'); });
           return <TimesheetOverall isActive={isTabActive} onUserClick={(userId, initialFilter, initialDate) => { setTimesheetUserId(userId); setTimesheetInitialFilter(initialFilter); setTimesheetInitialDate(initialDate); setActiveTab('reports-status-based'); }} />;
@@ -809,7 +811,8 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
         default:
           return renderOverview(
             setActiveTab,
-            (taskData) => navigateToTaskDetail(taskData, 'overview')
+            (taskData) => navigateToTaskDetail(taskData, 'overview'),
+            isTabActive
           );
       }
     };

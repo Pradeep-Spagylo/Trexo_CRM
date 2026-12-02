@@ -3,8 +3,9 @@ import { api } from '../../../api/client';
 import { useAlert } from '../../../context/AlertContext';
 import './Estimations.css';
 import { usePermissions } from '../../../hooks/usePermissions';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
 
-export default function Estimations({ user }) {
+export default function Estimations({ user, isActive = true }) {
   const [estimations, setEstimations] = useState([]);
   const { can } = usePermissions();
 
@@ -35,8 +36,8 @@ export default function Estimations({ user }) {
     return clientObj && clientObj.id === selectedClientFilter;
   });
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [estData, projData, clientData, usersData, listsData] = await Promise.all([
         api.get('/estimations'),
@@ -53,13 +54,15 @@ export default function Estimations({ user }) {
     } catch (err) {
       console.error('Failed to fetch estimations data:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
   }, []);
+
+  useAutoRefresh(fetchData, isActive, ['/estimations', '/projects', '/clients', '/users', '/task-lists']);
 
   const formatEstimationId = (estimationNo, id) => {
     const estId = estimationNo || `EST-${id.slice(-4).toUpperCase()}`;
