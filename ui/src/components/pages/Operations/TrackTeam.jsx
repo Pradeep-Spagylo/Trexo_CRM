@@ -40,21 +40,33 @@ export default function TrackTeam({ user, isActive = true, onMemberClick }) {
     role: 'Employee'
   });
   
-  const fetchData = async (silent = false) => {
-    if (!silent) setLoading(true);
+  const fetchMemberTasksDetail = async () => {
     try {
-      const [taskData, teamData, userData, projectsData, taskListsData] = await Promise.all([
+      const [taskData, projectsData, taskListsData] = await Promise.all([
         api.get('/tasks'),
-        api.get('/teams'),
-        api.get('/users'),
         api.get('/projects').catch(() => []),
         api.get('/task-lists').catch(() => [])
       ]);
       setTasks((taskData || []).filter(t => t.status !== 'Archived' && t.status !== 'Archive'));
-      setTeamMembers(teamData || []);
-      setUsers(userData || []);
       setProjects(projectsData || []);
       setTaskLists(taskListsData || []);
+    } catch (err) {
+      console.error('Error fetching member task details:', err);
+    }
+  };
+
+  const fetchData = async (silent = false, bypassCache = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [teamData, userData] = await Promise.all([
+        api.get('/teams', { bypassCache }),
+        api.get('/users', { bypassCache })
+      ]);
+      setTeamMembers(teamData || []);
+      setUsers(userData || []);
+      if (selectedMember) {
+        fetchMemberTasksDetail();
+      }
     } catch (err) {
       console.error('Error fetching tracker details:', err);
     } finally {
@@ -62,7 +74,7 @@ export default function TrackTeam({ user, isActive = true, onMemberClick }) {
     }
   };
 
-  useAutoRefresh(fetchData, isActive, ['/tasks', '/teams', '/users', '/projects', '/task-lists', '/roles']);
+  useAutoRefresh(fetchData, isActive, ['/teams', '/users', '/roles']);
 
   useEffect(() => {
     fetchData();
@@ -84,6 +96,7 @@ export default function TrackTeam({ user, isActive = true, onMemberClick }) {
       }
     };
     fetchRoles();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSaveMember = async () => {
@@ -505,7 +518,7 @@ export default function TrackTeam({ user, isActive = true, onMemberClick }) {
               <button 
                 className="saas-btn-submit" 
                 style={{ background: 'white', border: '1px solid #cbd5e1', padding: '0.5rem 1rem', fontSize: '12px', color: '#475569', borderRadius: '8px', cursor: 'pointer', fontWeight: '400', display: 'flex', alignItems: 'center' }}
-                onClick={fetchData}
+                onClick={() => fetchData(false, true)}
               >
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ marginRight: '6px' }}><path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                 Refresh
@@ -542,6 +555,7 @@ export default function TrackTeam({ user, isActive = true, onMemberClick }) {
                             onMemberClick(matchedUser);
                           } else {
                             setSelectedMember(m);
+                            fetchMemberTasksDetail();
                           }
                         }} style={{ cursor: 'pointer' }}>
                           <td data-label="Member">

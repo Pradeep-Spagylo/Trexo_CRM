@@ -458,7 +458,7 @@ export default function DashboardLayout({ user, onLogout, renderOverview }) {
     try {
       setShowSearchResults(true);
       const [tasksData, projectsData, usersData, taskGroupsData] = await Promise.all([
-        api.get('/tasks'),
+        api.get('/tasks?excludeArchived=true&compact=true'),
         api.get('/projects'),
         api.get('/users'),
         api.get('/task-lists').catch(() => [])

@@ -19,11 +19,14 @@ const getHeaders = (customHeaders = {}) => {
   return headers;
 };
 
-// In-flight GET request deduplication map to prevent redundant concurrent fetches
+// In-flight GET request deduplication + short-lived client cache (auto-cleared on any mutation)
 const pendingRequests = new Map();
+const clientCache = new Map();
+const CLIENT_CACHE_TTL_MS = 30000; // 30s across tab switches; cleared immediately on POST/PUT/DELETE
 
 function notifyDataChanged(method, route) {
   pendingRequests.clear();
+  clientCache.clear();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('crmDataChanged', { detail: { method, route } }));
   }
@@ -31,7 +34,15 @@ function notifyDataChanged(method, route) {
 
 export const api = {
 
-  async get(route) {
+  async get(route, { bypassCache = false } = {}) {
+    if (!bypassCache && clientCache.has(route)) {
+      const cached = clientCache.get(route);
+      if (Date.now() - cached.time < CLIENT_CACHE_TTL_MS) {
+        return cached.data;
+      }
+      clientCache.delete(route);
+    }
+
     if (pendingRequests.has(route)) {
       return pendingRequests.get(route);
     }
@@ -46,7 +57,9 @@ export const api = {
           const errorData = await res.json().catch(() => ({}));
           throw new Error(errorData.details || errorData.error || `GET ${route} failed: ${res.status}`);
         }
-        return await res.json();
+        const data = await res.json();
+        clientCache.set(route, { data, time: Date.now() });
+        return data;
       } finally {
         pendingRequests.delete(route);
       }
