@@ -5,6 +5,7 @@ import { api } from '../../../api/client';
 import './Tasks.css';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { useAlert } from '../../../context/AlertContext';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
 
 function PromptModal({ isOpen, title, onSave, onCancel }) {
   const [value, setValue] = useState('');
@@ -383,7 +384,7 @@ export function TaskTitleTooltip({ text, children }) {
 }
 
 // ── ── Task Detail View (Separate Page) ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ──
-export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, initialEditMode = false, tasks = [], onRefresh, onSelectTask }) {
+export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, initialEditMode = false, tasks = [], onRefresh, onSelectTask, initialUsers = null, initialProjects = null, initialTaskLists = null }) {
 
   const isEdit = !!(task && task.id);
   const [isEditing, setIsEditing] = useState(initialEditMode);
@@ -620,6 +621,11 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
 
   const fetchSubtasks = useCallback(() => {
     if (isEdit && task?.id) {
+      if (Array.isArray(tasks) && tasks.length > 0) {
+        setSubtasks(tasks.filter(t => t.parentId === task.id));
+        setParentTask(task.parentId ? (tasks.find(t => t.id === task.parentId) || null) : null);
+        return;
+      }
       api.get('/tasks').then(allTasks => {
         const children = (allTasks || []).filter(t => t.parentId === task.id);
         setSubtasks(children);
@@ -634,7 +640,7 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
     } else {
       setParentTask(null);
     }
-  }, [isEdit, task?.id, task?.parentId]);
+  }, [isEdit, task?.id, task?.parentId, tasks]);
 
   const resolvedProjectId = form.projectId 
     || (task && task.projectId)
@@ -1493,19 +1499,23 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
     fetchComments();
     fetchWorkLogs();
     fetchSubtasks();
-    api.get('/users').then(data => {
-      setUsers(data || []);
-    }).catch(console.error);
-    api.get('/clients').then(data => {
-      setClients(data || []);
-    }).catch(console.error);
-    api.get('/task-lists').then(data => {
-      setTaskLists(data || []);
-    }).catch(console.error);
-    api.get('/projects').then(data => {
-      setProjects(data || []);
-    }).catch(console.error);
-  }, [task, isEdit, fetchComments, fetchWorkLogs, fetchSubtasks]);
+    if (Array.isArray(initialUsers) && initialUsers.length > 0) {
+      setUsers(initialUsers);
+    } else {
+      api.get('/users').then(data => setUsers(data || [])).catch(console.error);
+    }
+    api.get('/clients').then(data => setClients(data || [])).catch(console.error);
+    if (Array.isArray(initialTaskLists) && initialTaskLists.length > 0) {
+      setTaskLists(initialTaskLists);
+    } else {
+      api.get('/task-lists').then(data => setTaskLists(data || [])).catch(console.error);
+    }
+    if (Array.isArray(initialProjects) && initialProjects.length > 0) {
+      setProjects(initialProjects);
+    } else {
+      api.get('/projects').then(data => setProjects(data || [])).catch(console.error);
+    }
+  }, [task, isEdit, fetchComments, fetchWorkLogs, fetchSubtasks, initialUsers, initialProjects, initialTaskLists]);
 
 
   useEffect(() => {
@@ -5185,7 +5195,7 @@ function ScheduleColumn({ title, count, tasks, onDragStart, onDrop, onDragOver, 
 // ÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚Â
 //  MAIN TASKS COMPONENT
 // ÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚ÂÃƒÂ¢Ã¢â‚¬Â¢Ã‚Â
-export default function Tasks({ user, initialSelectedTask, onClearInitialTask, onDetailViewChange, initialAssigneeFilter, onClearAssigneeFilter, onCancelAssigneeFilter, initialTaskId, onTaskSelect }) {
+export default function Tasks({ user, isActive = true, initialSelectedTask, onClearInitialTask, onDetailViewChange, initialAssigneeFilter, onClearAssigneeFilter, onCancelAssigneeFilter, initialTaskId, onTaskSelect }) {
   const isTeamLeadOrAdmin = user?.role?.toLowerCase() === 'team lead' || user?.role?.toLowerCase() === 'admin';
   const [tasks, setTasks]       = useState([]);
   const [loading, setLoading]   = useState(true);
@@ -5264,7 +5274,7 @@ export default function Tasks({ user, initialSelectedTask, onClearInitialTask, o
     }
   }, [drawerTask, user?.id]);
 
-  useEffect(() => {
+  const fetchAllTasksPageData = useCallback(async (silent = false) => {
     const pageStartMs = performance.now();
     const apiTimings = [];
     const methodTimings = [];
@@ -5277,41 +5287,43 @@ export default function Tasks({ user, initialSelectedTask, onClearInitialTask, o
       return data;
     };
 
-    const fetchAllTasksPageData = async () => {
-      setLoading(true);
-      try {
-        const [usersData, projectsData, listsData, tasksData] = await Promise.all([
-          fetchRoute('GET /users', '/users'),
-          fetchRoute('GET /projects', '/projects'),
-          fetchRoute('GET /task-lists', '/task-lists'),
-          fetchRoute('GET /tasks', '/tasks')
-        ]);
+    if (!silent) setLoading(true);
+    try {
+      const [usersData, projectsData, listsData, tasksData] = await Promise.all([
+        fetchRoute('GET /users', '/users'),
+        fetchRoute('GET /projects', '/projects'),
+        fetchRoute('GET /task-lists', '/task-lists'),
+        fetchRoute('GET /tasks', '/tasks')
+      ]);
 
-        setListUsers(usersData || []);
-        setTaskProjects(projectsData || []);
-        setTaskListsData(listsData || []);
-        setTasks(tasksData || []);
+      setListUsers(usersData || []);
+      setTaskProjects(projectsData || []);
+      setTaskListsData(listsData || []);
+      setTasks(tasksData || []);
 
+      if (!silent) {
         const m0 = performance.now();
         const exp = {};
         (projectsData || []).forEach(p => { exp[p.id] = true; });
         setExpandedProj(exp);
         const dExp = Number((performance.now() - m0).toFixed(2));
         methodTimings.push({ name: 'Auto-expand Projects Processing', duration: dExp });
-
-        const logPagePerf = (pageName, apis, methods, startMs) => {};
-
-        logPagePerf('TASKS PAGE', apiTimings, methodTimings, pageStartMs);
-
-      } catch (err) {
-        console.error('Fetch error:', err);
-      } finally {
-        setLoading(false);
       }
-    };
 
-    fetchAllTasksPageData();
+      const logPagePerf = (pageName, apis, methods, startMs) => {};
+      logPagePerf('TASKS PAGE', apiTimings, methodTimings, pageStartMs);
+    } catch (err) {
+      console.error('Fetch error:', err);
+    } finally {
+      if (!silent) setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchAllTasksPageData(false);
+  }, [fetchAllTasksPageData]);
+
+  useAutoRefresh(fetchAllTasksPageData, isActive, ['/tasks', '/projects', '/task-lists', '/users', '/worklogs', '/estimations']);
 
   useEffect(() => {
     const handleTaskUpdated = (e) => {
@@ -5489,18 +5501,16 @@ export default function Tasks({ user, initialSelectedTask, onClearInitialTask, o
   const { alert, confirm: showConfirm, toast } = useAlert();
 
   // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ FETCH from API ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
-  const fetchTasks = async () => {
-    setLoading(true);
+  const fetchTasks = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await api.get('/tasks');
       setTasks(data || []);
     } catch (error) {
       console.error('Fetch error:', error);
     }
-    setLoading(false);
+    if (!silent) setLoading(false);
   };
-
-  useEffect(() => { fetchTasks(); }, []);
 
   // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Drag handlers ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
   const handleDragStart = (e, id) => {
@@ -5615,6 +5625,15 @@ export default function Tasks({ user, initialSelectedTask, onClearInitialTask, o
     setTaskDetailMode(editMode);
     setDrawerOpen(true);
     if (onTaskSelect) onTaskSelect(getDisplayId(task));
+    if (task?.id) {
+      api.get(`/tasks/${task.id}`)
+        .then(fullTask => {
+          if (fullTask) {
+            setDrawerTask(prev => (prev && prev.id === fullTask.id ? { ...prev, ...fullTask } : prev));
+          }
+        })
+        .catch(console.error);
+    }
   };
 
   const handleDrop = async (e, colId) => {
@@ -9012,7 +9031,10 @@ export default function Tasks({ user, initialSelectedTask, onClearInitialTask, o
           <TaskDetailView
             task={drawerTask}
             tasks={tasks}
-            onRefresh={fetchTasks}
+            initialUsers={listUsers}
+            initialProjects={taskProjects}
+            initialTaskLists={taskListsData}
+            onRefresh={() => fetchTasks(true)}
             onSelectTask={(t) => setDrawerTask(t)}
             onSave={async (taskData, silent) => {
               const saved = await handleSaveTask(taskData, silent);

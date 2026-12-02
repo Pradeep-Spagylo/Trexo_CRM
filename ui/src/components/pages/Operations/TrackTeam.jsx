@@ -4,6 +4,7 @@ import './TrackTeam.css';
 import Tasks from './Tasks';
 import { useAlert } from '../../../context/AlertContext';
 import { usePermissions } from '../../../hooks/usePermissions';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
 import '../Administration/AddUser.css';
 
 const isAssigneeMatch = (assigneeStr, userId) => {
@@ -16,7 +17,7 @@ const normalizeName = (name) => {
   return name.replace(/\s+/g, ' ').trim().toLowerCase();
 };
 
-export default function TrackTeam({ user, onMemberClick }) {
+export default function TrackTeam({ user, isActive = true, onMemberClick }) {
   const [tasks, setTasks] = useState([]);
   const [teamMembers, setTeamMembers] = useState([]);
   const [users, setUsers] = useState([]);
@@ -39,8 +40,8 @@ export default function TrackTeam({ user, onMemberClick }) {
     role: 'Employee'
   });
   
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [taskData, teamData, userData, projectsData, taskListsData] = await Promise.all([
         api.get('/tasks'),
@@ -57,9 +58,11 @@ export default function TrackTeam({ user, onMemberClick }) {
     } catch (err) {
       console.error('Error fetching tracker details:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
+
+  useAutoRefresh(fetchData, isActive, ['/tasks', '/teams', '/users', '/projects', '/task-lists', '/roles']);
 
   useEffect(() => {
     fetchData();

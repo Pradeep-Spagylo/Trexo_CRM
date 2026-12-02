@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../../api/client';
 import './Reports.css';
 import { usePermissions } from '../../../hooks/usePermissions';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
 
 const formatDecimal = (hours) => {
   const val = parseFloat(hours);
@@ -152,6 +153,23 @@ export default function Reports({ user, onNavigateToTask, isActive }) {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive]);
+
+  const fetchDropdownMeta = async () => {
+    try {
+      const [projectsData, usersData, clientsData, taskListsData] = await Promise.all([
+        api.get('/projects'),
+        api.get('/users'),
+        api.get('/clients'),
+        api.get('/task-lists')
+      ]);
+      setProjects(projectsData || []);
+      setAssignees(usersData || []);
+      setClients((clientsData || []).sort((a, b) => (a.company || a.name || '').toLowerCase().localeCompare((b.company || b.name || '').toLowerCase())));
+      setTaskLists(taskListsData || []);
+    } catch (_) {}
+  };
+
+  useAutoRefresh(fetchDropdownMeta, isActive, ['/projects', '/users', '/clients', '/task-lists']);
 
   // Live listener for work log / task updates
   useEffect(() => {

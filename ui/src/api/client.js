@@ -22,6 +22,13 @@ const getHeaders = (customHeaders = {}) => {
 // In-flight GET request deduplication map to prevent redundant concurrent fetches
 const pendingRequests = new Map();
 
+function notifyDataChanged(method, route) {
+  pendingRequests.clear();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('crmDataChanged', { detail: { method, route } }));
+  }
+}
+
 export const api = {
 
   async get(route) {
@@ -60,7 +67,9 @@ export const api = {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.details || errorData.error || `POST ${route} failed: ${res.status}`);
     }
-    return res.json();
+    const data = await res.json();
+    notifyDataChanged('POST', route);
+    return data;
   },
 
   async put(route, body) {
@@ -74,7 +83,9 @@ export const api = {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.details || errorData.error || `PUT ${route} failed: ${res.status}`);
     }
-    return res.json();
+    const data = await res.json();
+    notifyDataChanged('PUT', route);
+    return data;
   },
 
   async delete(route) {
@@ -87,6 +98,8 @@ export const api = {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.details || errorData.error || `DELETE ${route} failed: ${res.status}`);
     }
-    return res.json();
+    const data = await res.json();
+    notifyDataChanged('DELETE', route);
+    return data;
   },
 };

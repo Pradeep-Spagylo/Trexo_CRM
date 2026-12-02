@@ -83,71 +83,84 @@ if (!global._prismaClient) {
 }
 const prisma = global._prismaClient;
 
-// In-memory data cache to speed up repeated GET endpoints and cut DB load
-const apiMemoryCache = {
-  users: { data: null, time: 0, ttl: 60000 },
-  projects: { data: null, time: 0, ttl: 60000 },
-  taskLists: { data: null, time: 0, ttl: 60000 },
-  tasks: { data: null, time: 0, ttl: 5000 },
-  clients: { data: null, time: 0, ttl: 60000 }
+// Lightweight task projection for list views (omits heavy attachments blob; full task loads on click)
+const TASK_LIST_SELECT = {
+  id: true,
+  taskNo: true,
+  title: true,
+  description: true,
+  taskType: true,
+  projectId: true,
+  clientId: true,
+  assignees: true,
+  dueDate: true,
+  status: true,
+  priority: true,
+  tag: true,
+  assignedDate: true,
+  deliveredDate: true,
+  isBillable: true,
+  billableAmount: true,
+  estimatedHours: true,
+  approvedHours: true,
+  actualHours: true,
+  employeeHours: true,
+  taskListId: true,
+  createdAt: true,
+  createdBy: true,
+  creatorId: true,
+  recurringTemplateId: true,
+  recurrenceFrequency: true,
+  recurrenceDetail: true,
+  nextOccurrence: true,
+  lastOccurrence: true,
+  parentId: true
 };
 
-function clearApiCache(key) {
-  if (key === 'all') {
-    Object.keys(apiMemoryCache).forEach(k => {
-      apiMemoryCache[k].data = null;
-      apiMemoryCache[k].time = 0;
-    });
-  } else if (apiMemoryCache[key]) {
-    apiMemoryCache[key].data = null;
-    apiMemoryCache[key].time = 0;
-  }
-}
+// Kept as a no-op helper so existing callers stay compatible; GET endpoints always return live DB data
+function clearApiCache() {}
 
-async function warmApiCache() {
-  try {
-    const now = Date.now();
-    const [users, projects, taskLists, tasks, clients] = await Promise.all([
-      prisma.user.findMany({ orderBy: { createdAt: 'desc' } }).catch(() => null),
-      prisma.project.findMany({
-        include: {
-          taskLists: { include: { tasks: true } },
-          queries: true,
-          attachments: true
-        },
-        orderBy: { createdAt: 'desc' }
-      }).catch(() => null),
-      prisma.taskList.findMany({
-        include: { tasks: true, project: { select: { id: true, name: true } } },
-        orderBy: { createdAt: 'desc' }
-      }).catch(() => null),
-      prisma.task.findMany({
-        orderBy: { createdAt: 'desc' },
-        include: { projectRef: { select: { name: true } } }
-      }).catch(() => null),
-      prisma.client.findMany({ orderBy: { createdAt: 'desc' } }).catch(() => null)
-    ]);
+function formatProjectDetail(p, unassignedForP, userId) {
+  const existingLists = (p.taskLists || []).map(list => {
+    const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(id => id.trim()).filter(Boolean) : [];
+    return {
+      ...list,
+      isFavorite: userId ? favoritedByArr.includes(userId) : false
+    };
+  });
 
-    if (users) { apiMemoryCache.users.data = users; apiMemoryCache.users.time = now; }
-    if (projects) { apiMemoryCache.projects.data = projects; apiMemoryCache.projects.time = now; }
-    if (taskLists) { apiMemoryCache.taskLists.data = taskLists; apiMemoryCache.taskLists.time = now; }
-    if (tasks) {
-      const result = tasks.map(({ projectRef, ...t }) => ({
-        ...t,
-        projectName: projectRef?.name || ''
-      }));
-      apiMemoryCache.tasks.data = result;
-      apiMemoryCache.tasks.time = now;
+  if (unassignedForP && unassignedForP.length > 0) {
+    const genId = `gen_${p.id}`;
+    const genListExists = existingLists.some(l => l.id === genId || l.name === 'General Tasks');
+    if (!genListExists) {
+      existingLists.push({
+        id: genId,
+        name: 'General Tasks',
+        projectId: p.id,
+        project: { id: p.id, name: p.name },
+        tasks: unassignedForP,
+        createdAt: p.createdAt || new Date(),
+        updatedAt: new Date()
+      });
+    } else {
+      const genList = existingLists.find(l => l.id === genId || l.name === 'General Tasks');
+      if (genList) {
+        const existingIds = new Set((genList.tasks || []).map(t => t.id));
+        unassignedForP.forEach(t => {
+          if (!existingIds.has(t.id)) {
+            genList.tasks.push(t);
+          }
+        });
+      }
     }
-    if (clients) { apiMemoryCache.clients.data = clients; apiMemoryCache.clients.time = now; }
-    console.log('[Cache-Warm] Successfully pre-warmed API memory cache for fast dashboard loading!');
-  } catch (err) {
-    console.warn('[Cache-Warm] Warning pre-warming cache:', err.message);
   }
-}
 
-// Trigger initial cache warming immediately on module load
-warmApiCache();
+  return {
+    ...p,
+    queries: (p.queries || []).map(q => ({ ...q, sentTo: q.sentToId })),
+    taskLists: existingLists
+  };
+}
 
 const PORT = process.env.PORT || 5000;
 
@@ -717,19 +730,19 @@ app.get('/api/test-db', async (req, res) => {
 
 // --- ROUTES ---
 
+function omitPassword(u) {
+  if (!u || typeof u !== 'object') return u;
+  const { password, ...safe } = u;
+  return safe;
+}
+
 // 0. Users (Administration)
 app.get('/api/users', async (req, res) => {
   try {
-    const now = Date.now();
-    if (apiMemoryCache.users.data && (now - apiMemoryCache.users.time < apiMemoryCache.users.ttl)) {
-      return res.json(apiMemoryCache.users.data);
-    }
     const users = await prisma.user.findMany({
       orderBy: { createdAt: 'desc' }
     });
-    apiMemoryCache.users.data = users;
-    apiMemoryCache.users.time = now;
-    res.json(users);
+    res.json(users.map(omitPassword));
   } catch (error) {
     console.error('GET /api/users error:', error);
     res.status(500).json({ 
@@ -767,7 +780,7 @@ app.post('/api/users', async (req, res) => {
         ...sanitizedRest
       }
     });
-    res.json(user);
+    res.json(omitPassword(user));
   } catch (error) {
     console.error('POST /api/users error:', error);
     // Return the specific error message to the frontend for debugging
@@ -946,8 +959,10 @@ app.put('/api/users/:id', async (req, res) => {
     if (updateData.empId === '') updateData.empId = null;
     if (updateData.email === '') updateData.email = null;
 
-    if (updateData.password && updateData.password.trim() !== '') {
-      updateData.password = await hashPassword(updateData.password);
+    const rawPwd = typeof updateData.password === 'string' ? updateData.password.trim() : '';
+    const isAlreadyHashed = /^[0-9a-f]{32}:[0-9a-f]{128}$/i.test(rawPwd);
+    if (rawPwd && !isAlreadyHashed) {
+      updateData.password = await hashPassword(rawPwd);
     } else {
       delete updateData.password;
     }
@@ -956,7 +971,7 @@ app.put('/api/users/:id', async (req, res) => {
       where: { id: req.params.id },
       data: updateData
     });
-    res.json(user);
+    res.json(omitPassword(user));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1269,81 +1284,90 @@ app.delete('/api/teams/:id', async (req, res) => {
   }
 });
 
-// 5. Projects
+// 5. Projects (List summary first; full project details loaded on click via /api/projects/:id)
 app.get('/api/projects', async (req, res) => {
   try {
     const userId = req.headers['x-user-id'];
-    const now = Date.now();
-    let projects = null;
-    if (apiMemoryCache.projects.data && (now - apiMemoryCache.projects.time < apiMemoryCache.projects.ttl)) {
-      projects = apiMemoryCache.projects.data;
-    } else {
-      projects = await prisma.project.findMany({
-        include: {
-          taskLists: { include: { tasks: true } },
-          queries: true,
-          attachments: true
-        },
-        orderBy: { createdAt: 'desc' }
-      });
-      apiMemoryCache.projects.data = projects;
-      apiMemoryCache.projects.time = now;
+    if (req.query.full === 'true') {
+      const [projects, allUnassignedTasks] = await Promise.all([
+        prisma.project.findMany({
+          include: {
+            taskLists: { include: { tasks: { select: TASK_LIST_SELECT } } },
+            queries: true,
+            attachments: true
+          },
+          orderBy: { createdAt: 'desc' }
+        }),
+        prisma.task.findMany({
+          where: {
+            projectId: { not: null },
+            OR: [
+              { taskListId: null },
+              { taskListId: '' },
+              { taskListId: { startsWith: 'gen_' } }
+            ]
+          },
+          select: TASK_LIST_SELECT
+        })
+      ]);
+      const mapped = projects.map(p => formatProjectDetail(p, allUnassignedTasks.filter(t => t.projectId === p.id), userId));
+      return res.json(mapped);
     }
 
-    const allUnassignedTasks = await prisma.task.findMany({
+    const projects = await prisma.project.findMany({
+      include: {
+        _count: { select: { taskLists: true, queries: true, attachments: true, tasks: true } }
+      },
+      orderBy: { createdAt: 'desc' }
+    });
+    res.json(projects);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Single Project detail (loads task groups, tasks, queries, attachments only when clicked)
+app.get('/api/projects/:idOrSlug', async (req, res) => {
+  try {
+    const userId = req.headers['x-user-id'];
+    const param = decodeURIComponent(req.params.idOrSlug || '').trim();
+    const isUuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(param);
+
+    let project = null;
+    const detailInclude = {
+      taskLists: { include: { tasks: { select: TASK_LIST_SELECT } } },
+      queries: true,
+      attachments: true
+    };
+
+    if (isUuid) {
+      project = await prisma.project.findUnique({ where: { id: param }, include: detailInclude });
+    } else {
+      const allProjSummaries = await prisma.project.findMany({ select: { id: true, name: true } });
+      const slugify = (s) => (s || '').replace(/ /g, '-').toLowerCase();
+      const matched = allProjSummaries.find(p => p.id === param || slugify(p.name) === slugify(param));
+      if (matched) {
+        project = await prisma.project.findUnique({ where: { id: matched.id }, include: detailInclude });
+      }
+    }
+
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const unassignedForP = await prisma.task.findMany({
       where: {
-        projectId: { not: null },
+        projectId: project.id,
         OR: [
           { taskListId: null },
           { taskListId: '' },
           { taskListId: { startsWith: 'gen_' } }
         ]
-      }
+      },
+      select: TASK_LIST_SELECT
     });
 
-    const mapped = projects.map(p => {
-      const existingLists = (p.taskLists || []).map(list => {
-        const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(id => id.trim()).filter(Boolean) : [];
-        return {
-          ...list,
-          isFavorite: userId ? favoritedByArr.includes(userId) : false
-        };
-      });
-
-      const unassignedForP = allUnassignedTasks.filter(t => t.projectId === p.id);
-      if (unassignedForP.length > 0) {
-        const genId = `gen_${p.id}`;
-        const genListExists = existingLists.some(l => l.id === genId || l.name === 'General Tasks');
-        if (!genListExists) {
-          existingLists.push({
-            id: genId,
-            name: 'General Tasks',
-            projectId: p.id,
-            project: { id: p.id, name: p.name },
-            tasks: unassignedForP,
-            createdAt: p.createdAt || new Date(),
-            updatedAt: new Date()
-          });
-        } else {
-          const genList = existingLists.find(l => l.id === genId || l.name === 'General Tasks');
-          if (genList) {
-            const existingIds = new Set((genList.tasks || []).map(t => t.id));
-            unassignedForP.forEach(t => {
-              if (!existingIds.has(t.id)) {
-                genList.tasks.push(t);
-              }
-            });
-          }
-        }
-      }
-
-      return {
-        ...p,
-        queries: (p.queries || []).map(q => ({ ...q, sentTo: q.sentToId })),
-        taskLists: existingLists
-      };
-    });
-    res.json(mapped);
+    res.json(formatProjectDetail(project, unassignedForP, userId));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1425,84 +1449,201 @@ app.delete('/api/projects/:id', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
-// 5a. Task Lists
+// 5a. Task Lists (List summary first; tasks loaded per group via /api/task-lists/:id)
+const ACTIVE_GROUP_TASK_FILTER = {
+  AND: [
+    { OR: [{ status: null }, { status: { notIn: ['Archived', 'Archive'] } }] },
+    { OR: [{ taskType: null }, { AND: [{ taskType: { not: 'Recurring Task' } }, { taskType: { not: 'calls/meetings' } }, { taskType: { not: 'Calls/Meetings' } }] }] },
+    { recurringTemplateId: null }
+  ]
+};
+
 app.get('/api/task-lists', async (req, res) => {
   try {
     const userId = req.headers['x-user-id'];
-    const now = Date.now();
-    let taskLists = null;
-    if (apiMemoryCache.taskLists.data && (now - apiMemoryCache.taskLists.time < apiMemoryCache.taskLists.ttl)) {
-      taskLists = apiMemoryCache.taskLists.data;
-    } else {
-      taskLists = await prisma.taskList.findMany({
-        include: { tasks: true, project: { select: { id: true, name: true } } },
-        orderBy: { createdAt: 'desc' }
+    const includeTasks = req.query.includeTasks === 'true';
+
+    if (includeTasks) {
+      const [taskLists, allProjects, allUnassignedTasks] = await Promise.all([
+        prisma.taskList.findMany({
+          include: { tasks: { select: TASK_LIST_SELECT }, project: { select: { id: true, name: true } } },
+          orderBy: { createdAt: 'desc' }
+        }),
+        prisma.project.findMany({ select: { id: true, name: true, createdAt: true } }),
+        prisma.task.findMany({
+          where: {
+            projectId: { not: null },
+            OR: [{ taskListId: null }, { taskListId: '' }, { taskListId: { startsWith: 'gen_' } }]
+          },
+          select: TASK_LIST_SELECT
+        })
+      ]);
+
+      const mapped = taskLists.map(list => {
+        const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(id => id.trim()).filter(Boolean) : [];
+        return {
+          ...list,
+          taskCount: (list.tasks || []).length,
+          isFavorite: userId ? favoritedByArr.includes(userId) : false
+        };
       });
-      apiMemoryCache.taskLists.data = taskLists;
-      apiMemoryCache.taskLists.time = now;
+
+      const projectMap = new Map(allProjects.map(p => [p.id, p]));
+      const unassignedByProj = {};
+      allUnassignedTasks.forEach(t => {
+        if (t.projectId) {
+          if (!unassignedByProj[t.projectId]) unassignedByProj[t.projectId] = [];
+          unassignedByProj[t.projectId].push(t);
+        }
+      });
+
+      Object.keys(unassignedByProj).forEach(projId => {
+        const proj = projectMap.get(projId);
+        const unassignedTasks = unassignedByProj[projId];
+        if (proj && unassignedTasks && unassignedTasks.length > 0) {
+          const genId = `gen_${projId}`;
+          const existingList = mapped.find(l => l.id === genId || (l.projectId === projId && l.name === 'General Tasks'));
+          if (!existingList) {
+            mapped.push({
+              id: genId,
+              name: 'General Tasks',
+              projectId: projId,
+              project: { id: projId, name: proj.name },
+              tasks: unassignedTasks,
+              taskCount: unassignedTasks.length,
+              favoritedBy: '',
+              isFavorite: false,
+              createdAt: proj.createdAt || new Date(),
+              updatedAt: new Date()
+            });
+          } else {
+            const existingIds = new Set((existingList.tasks || []).map(t => t.id));
+            unassignedTasks.forEach(t => {
+              if (!existingIds.has(t.id)) existingList.tasks.push(t);
+            });
+            existingList.taskCount = (existingList.tasks || []).length;
+          }
+        }
+      });
+
+      return res.json(mapped);
     }
+
+    const [taskLists, allProjects, activeCountsByList, unassignedCountsByProj] = await Promise.all([
+      prisma.taskList.findMany({
+        include: { project: { select: { id: true, name: true } } },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.project.findMany({ select: { id: true, name: true, createdAt: true } }),
+      prisma.task.groupBy({
+        by: ['taskListId'],
+        where: { taskListId: { not: null }, ...ACTIVE_GROUP_TASK_FILTER },
+        _count: { _all: true }
+      }),
+      prisma.task.groupBy({
+        by: ['projectId'],
+        where: {
+          projectId: { not: null },
+          OR: [{ taskListId: null }, { taskListId: '' }, { taskListId: { startsWith: 'gen_' } }],
+          ...ACTIVE_GROUP_TASK_FILTER
+        },
+        _count: { _all: true }
+      })
+    ]);
+
+    const countByListMap = new Map(activeCountsByList.map(r => [r.taskListId, r._count._all]));
     const mapped = taskLists.map(list => {
       const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(id => id.trim()).filter(Boolean) : [];
       return {
         ...list,
+        tasks: [],
+        taskCount: countByListMap.get(list.id) || 0,
         isFavorite: userId ? favoritedByArr.includes(userId) : false
       };
     });
 
-    const allProjects = await prisma.project.findMany({ select: { id: true, name: true, createdAt: true } });
-    const allUnassignedTasks = await prisma.task.findMany({
-      where: {
-        projectId: { not: null },
-        OR: [
-          { taskListId: null },
-          { taskListId: '' },
-          { taskListId: { startsWith: 'gen_' } }
-        ]
-      }
-    });
-
     const projectMap = new Map(allProjects.map(p => [p.id, p]));
-    const unassignedByProj = {};
-    allUnassignedTasks.forEach(t => {
-      if (t.projectId) {
-        if (!unassignedByProj[t.projectId]) unassignedByProj[t.projectId] = [];
-        unassignedByProj[t.projectId].push(t);
-      }
-    });
-
-    Object.keys(unassignedByProj).forEach(projId => {
+    unassignedCountsByProj.forEach(row => {
+      const projId = row.projectId;
       const proj = projectMap.get(projId);
-      const unassignedTasks = unassignedByProj[projId];
-      if (proj && unassignedTasks && unassignedTasks.length > 0) {
+      const cnt = row._count?._all || 0;
+      if (proj && cnt > 0) {
         const genId = `gen_${projId}`;
-        const exists = mapped.some(l => l.id === genId || (l.projectId === projId && l.name === 'General Tasks'));
-        if (!exists) {
+        const existingList = mapped.find(l => l.id === genId || (l.projectId === projId && l.name === 'General Tasks'));
+        if (!existingList) {
           mapped.push({
             id: genId,
             name: 'General Tasks',
             projectId: projId,
             project: { id: projId, name: proj.name },
-            tasks: unassignedTasks,
+            tasks: [],
+            taskCount: cnt,
             favoritedBy: '',
             isFavorite: false,
             createdAt: proj.createdAt || new Date(),
             updatedAt: new Date()
           });
         } else {
-          const genList = mapped.find(l => l.id === genId || (l.projectId === projId && l.name === 'General Tasks'));
-          if (genList) {
-            const existingIds = new Set((genList.tasks || []).map(t => t.id));
-            unassignedTasks.forEach(t => {
-              if (!existingIds.has(t.id)) {
-                genList.tasks.push(t);
-              }
-            });
-          }
+          existingList.taskCount = (existingList.taskCount || 0) + cnt;
         }
       }
     });
 
     res.json(mapped);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Single Task Group detail (loads tasks for one expanded/clicked group)
+app.get('/api/task-lists/:id', async (req, res) => {
+  try {
+    const userId = req.headers['x-user-id'];
+    const id = req.params.id;
+
+    if (id && id.startsWith('gen_')) {
+      const projId = id.substring(4);
+      const [proj, tasks] = await Promise.all([
+        prisma.project.findUnique({ where: { id: projId }, select: { id: true, name: true, createdAt: true } }),
+        prisma.task.findMany({
+          where: {
+            projectId: projId,
+            OR: [{ taskListId: null }, { taskListId: '' }, { taskListId: id }]
+          },
+          select: TASK_LIST_SELECT,
+          orderBy: { createdAt: 'desc' }
+        })
+      ]);
+      if (!proj) return res.status(404).json({ error: 'Task group not found' });
+      return res.json({
+        id,
+        name: 'General Tasks',
+        projectId: projId,
+        project: { id: proj.id, name: proj.name },
+        tasks,
+        taskCount: tasks.length,
+        favoritedBy: '',
+        isFavorite: false,
+        createdAt: proj.createdAt || new Date(),
+        updatedAt: new Date()
+      });
+    }
+
+    const list = await prisma.taskList.findUnique({
+      where: { id },
+      include: {
+        tasks: { select: TASK_LIST_SELECT, orderBy: { createdAt: 'desc' } },
+        project: { select: { id: true, name: true } }
+      }
+    });
+    if (!list) return res.status(404).json({ error: 'Task group not found' });
+
+    const favoritedByArr = list.favoritedBy ? list.favoritedBy.split(',').map(uid => uid.trim()).filter(Boolean) : [];
+    res.json({
+      ...list,
+      taskCount: (list.tasks || []).length,
+      isFavorite: userId ? favoritedByArr.includes(userId) : false
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1642,29 +1783,29 @@ app.get('/api/tasks/check-recurring', async (req, res) => {
   }
 });
 
-// 7. Tasks
+// 7. Tasks (List projection without heavy attachment blobs; full details fetched on click via /api/tasks/:idOrDisplayId)
 app.get('/api/tasks', async (req, res) => {
   try {
     const now = Date.now();
-    // Run recurring task check periodically (throttled to once every 10 seconds)
-    if (now - lastRecurringCheck > 10000) {
+    // Trigger recurring task check in background every 60s without blocking list response
+    if (now - lastRecurringCheck > 60000) {
       lastRecurringCheck = now;
-      await checkAndGenerateRecurringTasks().catch(err => console.error('[Recurring Task Check Error]:', err));
+      checkAndGenerateRecurringTasks().catch(err => console.error('[Recurring Task Check Error]:', err));
     }
 
-    if (apiMemoryCache.tasks.data && (now - apiMemoryCache.tasks.time < apiMemoryCache.tasks.ttl)) {
-      return res.json(apiMemoryCache.tasks.data);
-    }
+    const { projectId, taskListId } = req.query;
     const tasks = await prisma.task.findMany({
+      where: {
+        ...(projectId && { projectId: String(projectId) }),
+        ...(taskListId && { taskListId: String(taskListId) })
+      },
       orderBy: { createdAt: 'desc' },
-      include: { projectRef: { select: { name: true } } }
+      select: { ...TASK_LIST_SELECT, projectRef: { select: { name: true } } }
     });
     const result = tasks.map(({ projectRef, ...t }) => ({
       ...t,
       projectName: projectRef?.name || ''
     }));
-    apiMemoryCache.tasks.data = result;
-    apiMemoryCache.tasks.time = now;
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2074,13 +2215,6 @@ app.put('/api/tasks/:id', async (req, res) => {
       data: taskData,
       include: { projectRef: { select: { name: true } } }
     });
-
-    if (apiMemoryCache.tasks.data && Array.isArray(apiMemoryCache.tasks.data)) {
-      apiMemoryCache.tasks.data = apiMemoryCache.tasks.data.map(t => t.id === task.id ? { ...t, ...task, projectName: task.projectRef?.name || t.projectName || '' } : t);
-    }
-    clearApiCache('tasks');
-    clearApiCache('projects');
-    clearApiCache('taskLists');
 
     // Check if status changed to "Delivered" and the updater is one of the assignees
     const newStatus = taskData.status;
@@ -2644,15 +2778,9 @@ app.delete('/api/project-queries/:id', async (req, res) => {
 // 9a. Clients
 app.get('/api/clients', async (req, res) => {
   try {
-    const now = Date.now();
-    if (apiMemoryCache.clients.data && (now - apiMemoryCache.clients.time < apiMemoryCache.clients.ttl)) {
-      return res.json(apiMemoryCache.clients.data);
-    }
     const clients = await prisma.client.findMany({
       orderBy: { createdAt: 'desc' }
     });
-    apiMemoryCache.clients.data = clients;
-    apiMemoryCache.clients.time = now;
     res.json(clients);
   } catch (error) {
     res.status(500).json({ error: error.message });
