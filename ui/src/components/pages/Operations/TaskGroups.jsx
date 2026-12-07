@@ -294,14 +294,16 @@ export default function TaskGroups({ user, isActive = true, onBack }) {
   };
 
   const handleHeaderAddTask = (list) => {
-    if (!expandedListIds.includes(list.id)) {
-      setExpandedListIds(prev => [...prev, list.id]);
-      if (!loadedGroupIds[list.id]) {
-        fetchGroupTasks(list.id);
-      }
-    }
-    setExpandedStatusSections(prev => ({ ...prev, [list.id]: 'To Do' }));
-    openInlineAdd(list.id, 'To Do');
+    openTaskDetail({
+      title: '',
+      status: 'To Do',
+      taskListId: list.id,
+      projectId: list.projectId || null,
+      projectName: list.projectName || '',
+      priority: 'Medium',
+      taskType: 'Task',
+      assignees: ''
+    }, true);
   };
 
   const closeInlineAdd = () => {
@@ -1287,7 +1289,7 @@ export default function TaskGroups({ user, isActive = true, onBack }) {
                       display: 'flex',
                       alignItems: 'center'
                     }}
-                    onClick={() => openInlineAdd(list.id, 'To Do')}
+                    onClick={() => handleHeaderAddTask(list)}
                     title="Add Task to Group"
                   >
                     +
@@ -1457,7 +1459,7 @@ export default function TaskGroups({ user, isActive = true, onBack }) {
                 ) : can('tasks', 'create') && (
                   <button
                     type="button"
-                    onClick={() => openInlineAdd(list.id, 'To Do')}
+                    onClick={() => handleHeaderAddTask(list)}
                     style={{
                       width: '100%',
                       marginTop: '0.5rem',

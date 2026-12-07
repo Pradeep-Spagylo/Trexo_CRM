@@ -1550,7 +1550,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
                       projectId: selectedProject.id,
                       projectName: selectedProject.name,
                       clientId: selectedProject.clientId,
-                      taskListId: selectedTaskListId
+                      taskListId: taskData.taskListId !== undefined ? taskData.taskListId : selectedTaskListId
                     };
                     let savedTask = null;
                     if (editingTask && editingTask.id) {
@@ -1999,13 +1999,8 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
                                 title="Add Task to Group"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  const isFirst = idx === 0;
-                                  if (expandedListId === '__first__' && !isFirst) {
-                                    setExpandedListId(list.id);
-                                  } else if (expandedListId !== list.id && expandedListId !== '__first__') {
-                                    setExpandedListId(list.id);
-                                  }
-                                  openInlineAdd(list.id, 'To Do');
+                                  setSelectedTaskListId(list.id);
+                                  handleOpenCreateTaskModal();
                                 }}
                               >
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
