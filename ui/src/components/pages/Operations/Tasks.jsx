@@ -564,6 +564,8 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
       };
       if (!isEdit && task.taskType === 'calls/meetings') {
         loadedForm.assignees = currentUser?.id || '';
+      } else if (!isEdit && !loadedForm.assignees) {
+        loadedForm.assignees = localStorage.getItem('lastTaskAssignee') || currentUser?.id || '';
       }
       setForm(loadedForm);
       setInitialForm(loadedForm);
@@ -2108,7 +2110,8 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
       payload.projectId = null;
     }
 
-    // Persist last selected project and task group for future common New task creation
+    // Persist last selected project, task group, and assignee for future New task creation
+    if (payload.assignees && form.taskType !== 'calls/meetings') localStorage.setItem('lastTaskAssignee', payload.assignees);
     if (payload.projectId) localStorage.setItem('lastTaskProjectId', payload.projectId);
     if (payload.projectName) localStorage.setItem('lastTaskProjectName', payload.projectName);
     if (payload.taskListId) localStorage.setItem('lastTaskTaskListId', payload.taskListId);
@@ -5487,11 +5490,17 @@ export default function Tasks({ user, isActive = true, resetSignal = 0, initialS
     const cleanProjId = (presetProjectId && presetProjectId !== 'unassigned_proj' && !String(presetProjectId).startsWith('gen_')) ? presetProjectId : null;
 
     let initialAssignee = getLastAssignee(user?.id);
-    if (cleanProjId) {
+    if (cleanProjId && initialAssignee) {
       const targetProj = taskProjects.find(p => p.id === cleanProjId);
       if (targetProj) {
         const memberTokens = (targetProj.members || '').split(',').map(m => m.trim().toLowerCase()).filter(Boolean);
-        const isMember = memberTokens.includes((initialAssignee || '').toLowerCase()) || (user && user.id === initialAssignee && memberTokens.includes(user.id.toLowerCase()));
+        const assigneeObj = listUsers.find(u => u.id === initialAssignee);
+        const isMember = memberTokens.includes(initialAssignee.toLowerCase()) ||
+          (assigneeObj && (
+            memberTokens.includes((assigneeObj.fullName || '').toLowerCase()) ||
+            memberTokens.includes(`${(assigneeObj.firstName || '').toLowerCase()} ${(assigneeObj.lastName || '').toLowerCase()}`.trim()) ||
+            memberTokens.includes((assigneeObj.email || '').toLowerCase())
+          ));
         if (!isMember) {
           initialAssignee = '';
         }

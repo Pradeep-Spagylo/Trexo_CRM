@@ -302,7 +302,7 @@ export default function TaskGroups({ user, isActive = true, onBack }) {
       projectName: list.projectName || '',
       priority: 'Medium',
       taskType: 'Task',
-      assignees: ''
+      assignees: localStorage.getItem('lastTaskAssignee') || user?.id || ''
     }, true);
   };
 

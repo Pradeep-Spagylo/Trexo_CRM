@@ -299,7 +299,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
       statusId
     });
     setInlineTitle('');
-    setInlineAssignee('');
+    setInlineAssignee(localStorage.getItem('lastTaskAssignee') || '');
     setInlineDueDate('');
     setInlinePriority('Medium');
     setInlineTaskType('Task');
@@ -310,7 +310,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
   const closeInlineAdd = () => {
     setInlineAdd(null);
     setInlineTitle('');
-    setInlineAssignee('');
+    setInlineAssignee(localStorage.getItem('lastTaskAssignee') || '');
     setInlineDueDate('');
     setInlinePriority('Medium');
     setInlineTaskType('Task');
@@ -331,6 +331,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
     const { taskListId, statusId } = inlineAdd;
     setIsSavingInline(true);
     try {
+      if (inlineAssignee) localStorage.setItem('lastTaskAssignee', inlineAssignee);
       const createdTask = await api.post('/tasks', {
         title,
         status: statusId,
@@ -1001,7 +1002,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
     setEditingTask(null);
     setTaskFormFields({
       title: '',
-      assignees: '',
+      assignees: localStorage.getItem('lastTaskAssignee') || '',
       status: 'To Do',
       priority: 'Medium',
       assignedDate: '',
@@ -1537,7 +1538,7 @@ export default function Projects({ user, isActive = true, resetSignal = 0, initi
           <div className="task-drawer-overlay" onClick={e => { if (e.target === e.currentTarget) setShowTaskFormModal(false); }}>
             <div className="task-drawer-panel">
               <TaskDetailView
-                task={editingTask ? { projectId: selectedProject.id, projectName: selectedProject.name, clientId: selectedProject.clientId, ...editingTask } : { projectId: selectedProject.id, projectName: selectedProject.name, clientId: selectedProject.clientId, taskListId: selectedTaskListId }}
+                task={editingTask ? { projectId: selectedProject.id, projectName: selectedProject.name, clientId: selectedProject.clientId, ...editingTask } : { projectId: selectedProject.id, projectName: selectedProject.name, clientId: selectedProject.clientId, taskListId: selectedTaskListId, assignees: localStorage.getItem('lastTaskAssignee') || '' }}
                 onSelectTask={(parent) => {
                   setShowTaskFormModal(false);
                   setViewingTask(parent);
