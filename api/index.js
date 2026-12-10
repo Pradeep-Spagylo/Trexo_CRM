@@ -117,7 +117,7 @@ const TASK_LIST_SELECT = {
   parentId: true
 };
 
-// Ultra-light projection for list views (omits description, recurrence, and detail-only billing/client fields)
+// Ultra-light projection for list views (omits description and detail-only billing/client fields, keeps recurrence metadata for filtering)
 const {
   description: _omitDesc,
   clientId: _omitClientId,
@@ -125,9 +125,6 @@ const {
   isBillable: _omitIsBillable,
   billableAmount: _omitBillableAmt,
   employeeHours: _omitEmpHrs,
-  recurringTemplateId: _omitRecTpl,
-  recurrenceFrequency: _omitRecFreq,
-  recurrenceDetail: _omitRecDet,
   nextOccurrence: _omitNextOcc,
   lastOccurrence: _omitLastOcc,
   ...TASK_COMPACT_SELECT
