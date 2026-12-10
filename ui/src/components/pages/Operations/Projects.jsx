@@ -1,11 +1,18 @@
 /* eslint-disable no-unused-vars */
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../../../api/client';
-import { TaskDetailView, TaskTitleTooltip, getDisplayId, formatDDMonDate } from './Tasks';
+import { TaskDetailView, TaskTitleTooltip, getDisplayId, formatDDMonDate, validateTaskTitle, sanitizeTaskTitleInput, handleTaskTitlePaste, MAX_TASK_TITLE_LENGTH } from './Tasks';
 import './Projects.css';
 import './Tasks.css';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { useAlert } from '../../../context/AlertContext';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
+
+// Session cache for loaded project lists & details so opening or revisiting renders immediately
+const projectDetailCache = new Map();
+let projectsListCache = null;
+let clientsListCache = null;
+let usersListCache = null;
 
 const STATUS_HEADER_META = {
   'To Do':         { bg: '#78350f', fg: '#ffffff', border: '1px solid #5c2c06', dotColor: '#78350f', isDone: false },
@@ -104,11 +111,12 @@ const getAvatarColor = (name) => {
   return AVATAR_COLORS_LIST[charCode % AVATAR_COLORS_LIST.length];
 };
 
-export default function Projects({ user, initialSelectedProject, onClearInitialProject, onNavigateToTasks, initialProjectName, onProjectSelect }) {
-  const [projects, setProjects] = useState([]);
+export default function Projects({ user, isActive = true, resetSignal = 0, initialSelectedProject, onClearInitialProject, onNavigateToTasks, initialProjectName, onProjectSelect }) {
+  const [projects, setProjects] = useState(() => projectsListCache || []);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [expandedProj, setExpandedProj] = useState({});
-  const [users, setUsers] = useState([]);
-  const [clients, setClients] = useState([]);
+  const [users, setUsers] = useState(() => usersListCache || []);
+  const [clients, setClients] = useState(() => clientsListCache || []);
 
   const [selectedEmployeesToAdd, setSelectedEmployeesToAdd] = useState([]);
   const [createMemberForm, setCreateMemberForm] = useState({ name: '', role: '', status: 'Active', type: 'Employee', phoneNo: '', emergencyNo: '' });
@@ -116,7 +124,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
   const [showCreateMemberModal, setShowCreateMemberModal] = useState(false);
   const [showEditMemberModal, setShowEditMemberModal] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !projectsListCache);
   const [isSaving, setIsSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [currentView, setCurrentView] = useState('list'); // 'list' or 'detail'
@@ -126,6 +134,8 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
   const [editingListId, setEditingListId] = useState(null);
   const [editingListName, setEditingListName] = useState('');
   const [togglingFavoriteId, setTogglingFavoriteId] = useState(null);
+  const [togglingProjectFavId, setTogglingProjectFavId] = useState(null);
+  const [projectListTab, setProjectListTab] = useState('favorites'); // 'favorites' | 'all'
   const [deletingListId, setDeletingListId] = useState(null);
   const [detailTab, setDetailTab] = useState(() => {
     const hash = window.location.hash.substring(1);
@@ -134,9 +144,9 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     if (lowerHash === 'tasks') return 'ProjectTasks';
     const allowedTabs = ['General', 'Tasks', 'ProjectTasks', 'Teams', 'Queries', 'Attachments'];
     const matched = allowedTabs.find(t => t.toLowerCase() === lowerHash);
-    return matched || 'General';
+    return matched || 'Tasks';
   });
-  const [expandedProjStatus, setExpandedProjStatus] = useState(undefined);
+  const [expandedProjStatus, setExpandedProjStatus] = useState(null);
   const [selectedTaskListId, setSelectedTaskListId] = useState(null);
   const [taskSortField, setTaskSortField] = useState('dueDate');
   const [taskSortOrder, setTaskSortOrder] = useState('asc');
@@ -162,6 +172,11 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
         else if (!a.dueDate) res = 1;
         else if (!b.dueDate) res = -1;
         else res = new Date(a.dueDate) - new Date(b.dueDate);
+      } else if (taskSortField === 'deliveredDate') {
+        if (!a.deliveredDate && !b.deliveredDate) res = 0;
+        else if (!a.deliveredDate) res = 1;
+        else if (!b.deliveredDate) res = -1;
+        else res = new Date(a.deliveredDate) - new Date(b.deliveredDate);
       }
       return taskSortOrder === 'asc' ? res : -res;
     });
@@ -196,36 +211,19 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
       </th>
     );
   };
-  const [expandedListId, setExpandedListId] = useState('__first__');
+  const [expandedListId, setExpandedListId] = useState(null);
   const [expandedStatusSections, setExpandedStatusSections] = useState({});
   const toggleStatusSection = (listId, statusId) => {
-    setExpandedStatusSections(prev => {
-      const current = prev[listId];
-      let defaultActive = null;
-      if (current === undefined) {
-        const lst = (selectedProject?.taskLists || []).find(l => l.id === listId);
-        const allTasks = lst?.tasks || [];
-        defaultActive = COLUMNS.find(c => allTasks.some(t => (t.status || 'To Do') === c.id))?.id || null;
-      }
-      const active = current !== undefined ? current : defaultActive;
-      return {
-        ...prev,
-        [listId]: active === statusId ? null : statusId
-      };
-    });
+    setExpandedStatusSections(prev => ({
+      ...prev,
+      [listId]: prev[listId] === statusId ? null : statusId
+    }));
   };
   const toggleListAccordion = (id) => {
     setExpandedListId(prev => prev === id ? null : id);
   };
   const toggleProjStatusSection = (statusId) => {
-    setExpandedProjStatus(prev => {
-      const allTasks = (selectedProject?.taskLists || [])
-        .flatMap(l => l.tasks || [])
-        .filter(t => t.status !== 'Archived' && t.status !== 'Archive' && (t.taskType || 'Task') !== 'Recurring Task' && !t.recurringTemplateId && t.taskType !== 'calls/meetings');
-      const firstProjStatusWithTasks = COLUMNS.find(c => allTasks.some(t => (t.status || 'To Do') === c.id))?.id || null;
-      const currentActive = prev !== undefined ? prev : firstProjStatusWithTasks;
-      return currentActive === statusId ? null : statusId;
-    });
+    setExpandedProjStatus(prev => (prev === statusId ? null : statusId));
   };
   const handleOpenCreateTaskModalForList = (listId) => {
     setSelectedTaskListId(listId);
@@ -281,15 +279,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
   const [statusFilter, setStatusFilter] = useState('All');
   const [clientFilter, setClientFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedSubtasks, setExpandedSubtasks] = useState({});
-  const [inlineSubtaskParentId, setInlineSubtaskParentId] = useState(null);
-  const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState('');
-  const [inlineSubtaskSaving, setInlineSubtaskSaving] = useState(false);
   const [isAddingList, setIsAddingList] = useState(false);
-  const [subtaskTitle, setSubtaskTitle] = useState('');
-  const [subtaskAssignee, setSubtaskAssignee] = useState('');
-  const [subtaskDueDate, setSubtaskDueDate] = useState('');
-  const [subtaskPriority, setSubtaskPriority] = useState('Medium');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -328,11 +318,12 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
 
   const submitInlineAdd = async () => {
     if (isSavingInline) return;
-    const title = inlineTitle.trim();
-    if (!title) {
-      toast('Task name is required', 'warning');
+    const titleError = validateTaskTitle(inlineTitle);
+    if (titleError) {
+      toast(titleError, 'warning');
       return;
     }
+    const title = inlineTitle.trim();
     if (!inlineAssignee?.trim()) {
       toast('Assignee is required', 'warning');
       return;
@@ -480,32 +471,61 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     return activeUsers.filter(u => rawMembers.includes(u.id.toLowerCase()));
   };
 
+  const getDetailCacheKey = (projectId) => `${user?.id || 'anon'}:${projectId}`;
+
+  const initialProjectNameHandled = useRef(false);
+  const prevResetSignalRef = useRef(resetSignal);
+  useEffect(() => {
+    if (resetSignal !== prevResetSignalRef.current) {
+      prevResetSignalRef.current = resetSignal;
+      initialProjectNameHandled.current = false;
+      setCurrentView('list');
+      setSelectedProject(null);
+      setSelectedTaskListId(null);
+      setViewingQuery(null);
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      if (onProjectSelect) onProjectSelect(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetSignal]);
+
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (initialSelectedProject) {
-      setSelectedProject(initialSelectedProject);
+      const cached = initialSelectedProject.taskLists ? initialSelectedProject : projectDetailCache.get(getDetailCacheKey(initialSelectedProject.id));
+      setSelectedProject(cached || initialSelectedProject);
       setCurrentView('detail');
+      setDetailTab('Tasks');
       if (onProjectSelect) onProjectSelect(initialSelectedProject.name);
       if (onClearInitialProject) onClearInitialProject();
+      fetchProjectDetail(initialSelectedProject.id, Boolean(cached));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSelectedProject, onClearInitialProject]);
 
   // Auto-open project from URL deep-link (e.g. /projects/ProjectName)
-  const initialProjectNameHandled = useRef(false);
   useEffect(() => {
+    if (!initialProjectName) {
+      initialProjectNameHandled.current = false;
+      return;
+    }
     if (initialProjectName && !initialProjectNameHandled.current && projects.length > 0) {
       initialProjectNameHandled.current = true;
       // Match by slug (spaces replaced with hyphens) since URL uses hyphens
       const slugify = (s) => (s || '').replace(/ /g, '-');
       const proj = projects.find(p => slugify(p.name) === slugify(initialProjectName));
       if (proj) {
-        setSelectedProject(proj);
+        const cached = proj.taskLists ? proj : projectDetailCache.get(getDetailCacheKey(proj.id));
+        setSelectedProject(cached || proj);
         setCurrentView('detail');
         // Update parent with real name (for header display)
         if (onProjectSelect) onProjectSelect(proj.name);
+        fetchProjectDetail(proj.id, Boolean(cached));
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialProjectName, projects, onProjectSelect]);
 
   // Synchronize detailTab state on browser navigation (e.g. Back/Forward)
@@ -513,7 +533,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     const handleHashChange = () => {
       const hash = window.location.hash.substring(1);
       const lowerHash = hash.toLowerCase();
-      if (lowerHash === 'task-groups') {
+      if (lowerHash === 'task-groups' || lowerHash === '') {
         setDetailTab('Tasks');
       } else if (lowerHash === 'tasks') {
         setDetailTab('ProjectTasks');
@@ -541,23 +561,114 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     return () => window.removeEventListener('taskUpdated', handleTaskUpdated);
   }, []);
 
-  // ── FETCH DATA ──
-  const fetchData = async (silent = false) => {
-    if (!silent) setLoading(true);
+  // ── FETCH LIST SUMMARY & SINGLE-PROJECT DETAIL ON DEMAND ──
+  const prefetchedInFlightRef = useRef(new Set());
+
+  const prefetchProjectDetail = (proj) => {
+    if (!proj || !proj.id) return;
+    const key = getDetailCacheKey(proj.id);
+    if (projectDetailCache.has(key) || prefetchedInFlightRef.current.has(key)) return;
+    prefetchedInFlightRef.current.add(key);
+    api.get(`/projects/${encodeURIComponent(proj.id)}`)
+      .then(detail => {
+        if (detail) {
+          projectDetailCache.set(key, detail);
+          setProjects(prev => prev.map(p => (p.id === detail.id ? { ...p, ...detail } : p)));
+        }
+      })
+      .catch(() => {})
+      .finally(() => prefetchedInFlightRef.current.delete(key));
+  };
+
+  const fetchProjectDetail = async (projectId, silent = false) => {
+    if (!projectId) return null;
+    if (!silent) setDetailLoading(true);
+    // Load users in background without blocking the project detail view
+    if (users.length === 0) {
+      api.get('/users').then(userData => {
+        if (userData) {
+          usersListCache = userData;
+          setUsers(userData);
+        }
+      }).catch(() => {});
+    }
     try {
-      const [projData, userData, clientData] = await Promise.all([
+      const detail = await api.get(`/projects/${encodeURIComponent(projectId)}`);
+      if (detail) {
+        projectDetailCache.set(getDetailCacheKey(detail.id), detail);
+        setSelectedProject(detail);
+        setProjects(prev => prev.map(p => (p.id === detail.id ? { ...p, ...detail } : p)));
+        return detail;
+      }
+      return detail;
+    } catch (error) {
+      console.error('Fetch project detail error:', error);
+      return null;
+    } finally {
+      if (!silent) setDetailLoading(false);
+    }
+  };
+
+  const openProjectDetail = (proj, targetTab = 'Tasks') => {
+    if (!proj) return;
+    const nextTab = targetTab || 'Tasks';
+    const cached = proj.taskLists ? proj : projectDetailCache.get(getDetailCacheKey(proj.id));
+    setSelectedProject(cached || proj);
+    setCurrentView('detail');
+    setSelectedTaskListId(null);
+    setViewingQuery(null);
+    setExpandedListId(null);
+    setExpandedStatusSections({});
+    setExpandedProjStatus(null);
+    setDetailTab(nextTab);
+    if (onProjectSelect) onProjectSelect(proj.name);
+    fetchProjectDetail(proj.id, Boolean(cached));
+  };
+
+  const fetchData = async (silent = false, forceList = false) => {
+    if (silent && !forceList && currentView === 'detail' && selectedProject?.id) {
+      await fetchProjectDetail(selectedProject.id, true);
+      return;
+    }
+    if (!silent && !projectsListCache) setLoading(true);
+    try {
+      const [projData, clientData, userData] = await Promise.all([
         api.get('/projects'),
-        api.get('/users'),
-        api.get('/clients')
+        api.get('/clients'),
+        users.length === 0 ? api.get('/users') : Promise.resolve(null)
       ]);
-      setProjects(projData || []);
-      setUsers(userData || []);
+      if (userData) {
+        usersListCache = userData;
+        setUsers(userData);
+      }
+      projectsListCache = projData || [];
+      clientsListCache = clientData || [];
+      setProjects(prev => {
+        const prevById = new Map(prev.map(p => [p.id, p]));
+        return (projData || []).map(p => {
+          const existing = prevById.get(p.id) || projectDetailCache.get(getDetailCacheKey(p.id));
+          if (existing && existing.taskLists) {
+            return {
+              ...existing,
+              ...p,
+              taskLists: existing.taskLists,
+              queries: existing.queries,
+              attachments: existing.attachments
+            };
+          }
+          return p;
+        });
+      });
       setClients(clientData || []);
-      
-      // Update selected project if we are in detail view
-      if (selectedProject) {
-        const updated = projData.find(p => p.id === selectedProject.id);
-        if (updated) setSelectedProject(updated);
+      if (currentView === 'detail' && selectedProject?.id) {
+        fetchProjectDetail(selectedProject.id, true);
+      } else if (projData && projData.length > 0) {
+        // Warm cache for Favorite Projects (or top projects) silently in background
+        const favs = projData.filter(p => Boolean(p.isFavorite));
+        const toWarm = (favs.length > 0 ? favs : projData).slice(0, 6);
+        setTimeout(() => {
+          toWarm.forEach(p => prefetchProjectDetail(p));
+        }, 50);
       }
     } catch (error) {
       console.error('Fetch error:', error);
@@ -590,6 +701,10 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { fetchData(); }, []);
+
+  useAutoRefresh(() => {
+    fetchData(true, true);
+  }, isActive, ['/projects', '/tasks', '/task-lists', '/project-queries', '/users', '/clients', '/estimations']);
 
   const toggleProjExpand = (projId) => {
     setExpandedProj(prev => ({
@@ -861,6 +976,26 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     }
   };
 
+  const handleToggleProjectFavorite = async (e, proj) => {
+    if (e) e.stopPropagation();
+    if (!proj || togglingProjectFavId === proj.id) return;
+    setTogglingProjectFavId(proj.id);
+    const nextFav = !proj.isFavorite;
+    try {
+      await api.put(`/projects/${proj.id}`, { isFavorite: nextFav });
+      setProjects(prev => prev.map(p => (p.id === proj.id ? { ...p, isFavorite: nextFav } : p)));
+      if (selectedProject && selectedProject.id === proj.id) {
+        setSelectedProject(prev => (prev ? { ...prev, isFavorite: nextFav } : prev));
+      }
+      toast(nextFav ? 'Added to Favorite Projects' : 'Removed from Favorite Projects', 'success');
+    } catch (error) {
+      console.error('Error toggling project favorite:', error);
+      toast('Failed to update favorite project', 'error');
+    } finally {
+      setTogglingProjectFavId(null);
+    }
+  };
+
   const handleOpenCreateTaskModal = () => {
     setTaskFormType('create');
     setEditingTask(null);
@@ -896,8 +1031,13 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
   };
 
   const handleSaveTask = async () => {
-    if (!taskFormFields.title?.trim() || !taskFormFields.description?.trim()) {
-      alert('Task title and description are required.', 'warning', 'Required Fields');
+    const titleError = validateTaskTitle(taskFormFields.title);
+    if (titleError) {
+      alert(titleError, 'warning', 'Validation Error');
+      return;
+    }
+    if (!taskFormFields.description?.trim()) {
+      alert('Task description is required.', 'warning', 'Required Fields');
       return;
     }
     if (taskFormFields.status === 'Delivered' && (!taskFormFields.deliveredDate || !taskFormFields.deliveredDate.trim())) {
@@ -955,51 +1095,6 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
         alert('Failed to move task to Archive', 'error', 'Error');
       }
     }, 'Delete Task');
-  };
-
-  const handleInlineSubtaskSave = async (parentTask, listId) => {
-    if (inlineSubtaskSaving) return;
-    const title = subtaskTitle.trim();
-    if (!title) {
-      alert('Subtask title is required', 'warning', 'Validation Error');
-      return;
-    }
-    if (!subtaskAssignee) {
-      alert('Assignee is required', 'warning', 'Validation Error');
-      return;
-    }
-    setInlineSubtaskSaving(true);
-    try {
-      const payload = {
-        title,
-        parentId: parentTask.id,
-        projectId: selectedProject.id,
-        projectName: selectedProject.name,
-        clientId: selectedProject.clientId,
-        taskListId: listId,
-        status: 'To Do',
-        priority: subtaskPriority || 'Medium',
-        assignees: subtaskAssignee || '',
-        assignedDate: new Date().toISOString(),
-        dueDate: subtaskDueDate ? new Date(subtaskDueDate).toISOString() : null,
-        description: '',
-        createdBy: user?.fullName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.name || user?.email || 'User'
-      };
-      await api.post('/tasks', payload);
-      toast('Subtask created successfully!', 'success');
-      setSubtaskTitle('');
-      setSubtaskAssignee('');
-      setSubtaskDueDate('');
-      setSubtaskPriority('Medium');
-      setInlineSubtaskParentId(null);
-      setExpandedSubtasks(prev => ({ ...prev, [parentTask.id]: true }));
-      fetchData(true);
-    } catch (error) {
-      console.error('Create inline subtask error:', error);
-      alert('Failed to create subtask: ' + error.message, 'error', 'Error');
-    } finally {
-      setInlineSubtaskSaving(false);
-    }
   };
 
   const handleOpenCreateQueryModal = () => {
@@ -1366,6 +1461,13 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
 
   // ── RENDER DETAIL VIEW ──
   const renderDetailContent = () => {
+    if (detailLoading && !selectedProject.taskLists) {
+      return (
+        <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+          Loading project details...
+        </div>
+      );
+    }
     const rawMembers = (selectedProject.members || '').split(',').map(m => m.trim()).filter(m => m !== "");
     const projMembers = [...new Set(rawMembers)];
     
@@ -1423,7 +1525,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
         
         {/* Breadcrumb Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.5rem', fontSize: '0.85rem', fontWeight: '600' }}>
-          <button style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', padding: 0 }} onClick={() => { setCurrentView('list'); setSelectedTaskListId(null); window.location.hash = ''; if (onProjectSelect) onProjectSelect(null); }}>
+          <button style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', padding: 0 }} onClick={() => { setCurrentView('list'); setSelectedTaskListId(null); if (onProjectSelect) onProjectSelect(null); }}>
             Projects
           </button>
           <span style={{ color: '#94a3b8' }}>&gt;</span>
@@ -1498,105 +1600,6 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
           </div>
         )}
 
-        {/* Top Profile Card */}
-        <div className="detail-profile-card">
-          <div className="detail-profile-left">
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
-                <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: '800', color: '#0f172a' }}>{selectedProject.name}</h2>
-                <span style={{ background: '#dcfce7', color: '#16a34a', padding: '0.2rem 0.6rem', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '700' }}>{selectedProject.status || 'In Progress'}</span>
-              </div>
-              <div style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.25rem' }}>
-                Client: <span style={{ color: '#2563eb', fontWeight: '600' }}>{getClientDisplayName(selectedProject) || '-'}</span>
-              </div>
-              <div style={{ color: '#64748b', fontSize: '0.85rem' }}>
-                Project ID: <span style={{ fontWeight: '500' }}>{projectID}</span>
-              </div>
-            </div>
-          </div>
-          {canEditProject(selectedProject) && (
-            <div className="detail-profile-actions">
-              <button
-                className="detail-edit-btn"
-                title="Edit Project"
-                onClick={() => {
-                  setForm({
-                    id: selectedProject.id,
-                    name: selectedProject.name || '',
-                    status: selectedProject.status || 'Active',
-                    description: selectedProject.description || '',
-                    client: getClientDisplayName(selectedProject) || '',
-                    clientId: selectedProject.clientId || '',
-                    estimatedHours: selectedProject.estimatedHours || 0,
-                    actualHours: selectedProject.actualHours || 0,
-                    billableHours: selectedProject.billableHours || 0
-                  });
-                  setShowForm(true);
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-                <span className="detail-btn-text">Edit Project</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Metrics Grid */}
-        {detailTab === 'General' && (
-          <div className="detail-metrics-grid">
-            <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#dcfce7', color: '#16a34a', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600' }}>Team Members</span>
-                <span style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a' }}>{teamCount}</span>
-                <button style={{ background: 'none', border: 'none', padding: 0, color: '#64748b', fontSize: '0.75rem', fontWeight: '500', cursor: 'pointer', textAlign: 'left', marginTop: '0.2rem' }} onClick={() => setDetailTab('Teams')}>View Team</button>
-              </div>
-            </div>
-            <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#f0fdf4', color: '#15803d', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600' }}>Total Tasks</span>
-                <span style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a' }}>{totalTasksCount}</span>
-                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Completed: {completedTasksCount}</span>
-              </div>
-            </div>
-            <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#fff7ed', color: '#ea580c', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600' }}>Pending Tasks</span>
-                <span style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a' }}>{pendingTasksCount}</span>
-                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>In Progress: {inProgressTasksCount}</span>
-              </div>
-            </div>
-            <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#faf5ff', color: '#9333ea', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600' }}>Queries Opened</span>
-                <span style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a' }}>{queriesCount}</span>
-                <button style={{ background: 'none', border: 'none', padding: 0, color: '#64748b', fontSize: '0.75rem', fontWeight: '500', cursor: 'pointer', textAlign: 'left', marginTop: '0.2rem' }} onClick={() => setDetailTab('Queries')}>View Queries</button>
-              </div>
-            </div>
-            <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: '#ecfeff', color: '#0891b2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600' }}>Delivery Status</span>
-                <span style={{ fontSize: '1.1rem', fontWeight: '800', color: deliveryColor }}>{deliveryLabel}</span>
-                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>{deliverySubText}</span>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Main Nav Tabs */}
         <div className="detail-nav-tabs">
           {[
@@ -1622,90 +1625,184 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
         <div className="detail-tab-content">
           
           {detailTab === 'General' && (
-            <div>
-              <h3 style={{ margin: '0 0 1.5rem 0', fontSize: '1.15rem', fontWeight: '800', color: '#0f172a' }}>Project Information</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                
-                {/* Information Rows */}
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
-                    Project Name
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{selectedProject.name}</div>
+            <div className="detail-general-split">
+              {/* Left Column: Core Project Information */}
+              <div className="detail-general-col">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: '#0f172a' }}>Project Information</h3>
+                  {canEditProject(selectedProject) && (
+                    <button
+                      className="detail-edit-btn"
+                      title="Edit Project"
+                      onClick={() => {
+                        setForm({
+                          id: selectedProject.id,
+                          name: selectedProject.name || '',
+                          status: selectedProject.status || 'Active',
+                          description: selectedProject.description || '',
+                          client: getClientDisplayName(selectedProject) || '',
+                          clientId: selectedProject.clientId || '',
+                          estimatedHours: selectedProject.estimatedHours || 0,
+                          actualHours: selectedProject.actualHours || 0,
+                          billableHours: selectedProject.billableHours || 0
+                        });
+                        setShowForm(true);
+                      }}
+                    >
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                      <span className="detail-btn-text">Edit Project</span>
+                    </button>
+                  )}
                 </div>
 
-                <div className="detail-info-row align-start">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                    Description
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 9h16"></path><path d="M4 15h16"></path><path d="M10 3L8 21"></path><path d="M16 3l-2 18"></path></svg>
+                      Project ID
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{projectID}</div>
                   </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value desc">
-                    {selectedProject.description || '-'}
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+                      Project Name
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{selectedProject.name}</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 21v-2a4 4 0 0 0-3-3.87"></path><path d="M4 21v-2a4 4 0 0 1 3-3.87"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                      Client
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{getClientDisplayName(selectedProject) || '-'}</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+                      Status
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">
+                      <span style={{ background: '#dcfce7', color: '#16a34a', padding: '0.2rem 0.6rem', borderRadius: '4px', fontSize: '12px', fontWeight: 400 }}>
+                        {selectedProject.status || 'In Progress'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                      Estimated Hours
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{selectedProject.estimatedHours ? `${selectedProject.estimatedHours} hrs` : '-'}</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                      Billed Hours
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{selectedProject.actualHours ? `${selectedProject.actualHours} hrs` : '-'}</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                      Billable Hours
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{selectedProject.billableHours ? `${selectedProject.billableHours} hrs` : '-'}</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                      Created On
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{selectedProject.createdAt ? (() => { const d = new Date(selectedProject.createdAt); return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`; })() : '-'}</div>
+                  </div>
+
+                  <div className="detail-info-row align-start">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+                      Description
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value desc">
+                      {selectedProject.description || '-'}
+                    </div>
                   </div>
                 </div>
+              </div>
 
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 21v-2a4 4 0 0 0-3-3.87"></path><path d="M4 21v-2a4 4 0 0 1 3-3.87"></path><circle cx="12" cy="7" r="4"></circle></svg>
-                    Client
+              {/* Right Column: Overview */}
+              <div className="detail-general-col detail-general-col-right">
+                <h3 style={{ margin: '0 0 1.25rem 0', fontSize: '1.05rem', fontWeight: '800', color: '#0f172a' }}>Overview</h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                      Delivery Status
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">
+                      <span style={{ color: deliveryColor, fontWeight: 600 }}>{deliveryLabel}</span>
+                      <span style={{ color: '#64748b', marginLeft: '0.5rem' }}>({deliverySubText})</span>
+                    </div>
                   </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{getClientDisplayName(selectedProject) || '-'}</div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
+                      Team Members
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <span>{teamCount}</span>
+                      <button type="button" style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }} onClick={() => setDetailTab('Teams')}>View Team</button>
+                    </div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                      Total Tasks
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{totalTasksCount} (Completed: {completedTasksCount})</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                      Pending Tasks
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value">{pendingTasksCount} (In Progress: {inProgressTasksCount})</div>
+                  </div>
+
+                  <div className="detail-info-row">
+                    <div className="detail-info-label">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                      Queries Opened
+                    </div>
+                    <div className="detail-info-sep">:</div>
+                    <div className="detail-info-value" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <span>{queriesCount}</span>
+                      <button type="button" style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }} onClick={() => setDetailTab('Queries')}>View Queries</button>
+                    </div>
+                  </div>
                 </div>
-
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-                    Status
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">
-                    <span style={{ background: '#dcfce7', color: '#16a34a', padding: '0.2rem 0.6rem', borderRadius: '4px', fontSize: '12px', fontWeight: 400 }}>
-                      {selectedProject.status || 'In Progress'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Hours rows */}
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                    Estimated Hours
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{selectedProject.estimatedHours ? `${selectedProject.estimatedHours} hrs` : '-'}</div>
-                </div>
-
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                    Billed Hours
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{selectedProject.actualHours ? `${selectedProject.actualHours} hrs` : '-'}</div>
-                </div>
-
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                    Billable Hours
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{selectedProject.billableHours ? `${selectedProject.billableHours} hrs` : '-'}</div>
-                </div>
-
-                <div className="detail-info-row">
-                  <div className="detail-info-label">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                    Created On
-                  </div>
-                  <div className="detail-info-sep">:</div>
-                  <div className="detail-info-value">{selectedProject.createdAt ? (() => { const d = new Date(selectedProject.createdAt); return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`; })() : '-'}</div>
-                </div>
-
               </div>
             </div>
           )}
@@ -1966,15 +2063,12 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
 
                                 {!isCollapsed && (hasTasks || can('tasks', 'create')) && (() => {
                           const allTasks = (list.tasks || []).filter(t => t.status !== 'Archived' && t.status !== 'Archive' && (t.taskType || 'Task') !== 'Recurring Task' && !t.recurringTemplateId && t.taskType !== 'calls/meetings');
-                          const firstStatusWithTasks = COLUMNS.find(c => allTasks.some(t => (t.status || 'To Do') === c.id))?.id || null;
                           return (
                           <div className="cu-list-root task-group-sections" style={{ marginTop: '0.5rem', marginBottom: '1.5rem' }}>
                             {COLUMNS.map(col => {
                               const meta = STATUS_HEADER_META[col.id] || { bg: '#f1f5f9', fg: '#475569', dotColor: '#94a3b8', isDone: false };
                               const statusTasks = allTasks.filter(t => (t.status || 'To Do') === col.id);
-                              const isStatusExpanded = expandedStatusSections[list.id] !== undefined
-                                ? expandedStatusSections[list.id] === col.id
-                                : firstStatusWithTasks === col.id;
+                              const isStatusExpanded = expandedStatusSections[list.id] === col.id;
                               const isStatusCollapsed = !isStatusExpanded;
 
                               return (
@@ -2000,82 +2094,28 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                       <table className="cu-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
                                         <thead>
                                           <tr className="cu-thead-row" style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                                            {renderSortableHeader('Name', 'name', { padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: '60%', textAlign: 'left' })}
-                                            {renderSortableHeader('Due Date', 'dueDate', { padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: '20%', textAlign: 'center' })}
+                                            {renderSortableHeader('Name', 'name', { padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '45%' : '60%', textAlign: 'left' })}
+                                            {renderSortableHeader('Due Date', 'dueDate', { padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '17%' : '20%', textAlign: 'center' })}
+                                            {col.id === 'Delivered' && renderSortableHeader('Delivery Date', 'deliveredDate', { padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: '18%', textAlign: 'center' })}
                                             <th className="cu-th cu-th-actions" style={{ padding: '0.85rem 1.25rem', fontSize: '0.75rem', fontWeight: '700', color: '#475569', width: '20%', textAlign: 'right' }}>Actions</th>
                                           </tr>
                                         </thead>
                                         <tbody>
                                           {(() => {
-                                            const mainTasks = statusTasks.filter(t => !t.parentId || !statusTasks.some(p => p.id === t.parentId));
-                                            const sortedMainTasks = sortProjectTasks(mainTasks);
+                                            const sortedMainTasks = sortProjectTasks(statusTasks);
 
-                                            const renderedTasks = sortedMainTasks.flatMap(task => {
-                                              const subTasks = sortProjectTasks(allTasks.filter(t => t.parentId === task.id));
-                                              const isExpanded = !!expandedSubtasks[task.id];
+                                            const renderedTasks = sortedMainTasks.map(task => {
                                               const relDate = formatRelativeDueDate(task.dueDate);
                                               const assignees = task.assignees ? task.assignees.split(',').map(a => a.trim()).filter(Boolean) : [];
 
-                                              const parentRow = (
+                                              return (
                                                 <tr key={task.id} className="cu-row" onClick={() => { window.history.pushState({ fromApp: true, prevTab: 'projects', projectName: selectedProject.name }, '', `/tasks/${getDisplayId(task)}`); window.dispatchEvent(new Event('popstate')); }} style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s' }}>
                                                   <td className="cu-td cu-td-name">
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0 }}>
-                                                      {subTasks.length > 0 && (
-                                                        <button
-                                                          style={{ background: 'none', border: 'none', padding: '0.25rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                                                          onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setExpandedSubtasks(prev => ({ ...prev, [task.id]: !prev[task.id] }));
-                                                          }}
-                                                          title={isExpanded ? "Collapse Subtasks" : "Expand Subtasks"}
-                                                        >
-                                                          <svg viewBox="0 0 10 6" width="8" height="8" fill="currentColor" style={{ transform: isExpanded ? "none" : "rotate(-90deg)", transition: "transform 0.15s", color: "#64748b" }}><path d="M0 0l5 6 5-6z"/></svg>
-                                                        </button>
-                                                      )}
                                                       <TaskTitleTooltip text={`${getDisplayId(task)} ${task.title || 'Untitled Task'}`}>
                                                         <span className="cu-task-id-prefix">{getDisplayId(task)}</span>
                                                         <span className="cu-task-title" style={{ fontSize: '12px', fontWeight: 400, color: '#0f172a' }}>{task.title || 'Untitled Task'}</span>
                                                       </TaskTitleTooltip>
-                                                      {subTasks.length > 0 && (
-                                                        <span 
-                                                          style={{ 
-                                                            display: 'inline-flex', 
-                                                            alignItems: 'center', 
-                                                            gap: '4px', 
-                                                            marginLeft: '8px', 
-                                                            fontSize: '0.7rem', 
-                                                            fontWeight: '700', 
-                                                            color: '#2563eb', 
-                                                            background: '#eff6ff', 
-                                                            padding: '2px 6px', 
-                                                            borderRadius: '4px',
-                                                            border: '1px solid #bfdbfe'
-                                                          }}
-                                                          title={`${subTasks.length} Subtasks`}
-                                                        >
-                                                          {subTasks.length}
-                                                        </span>
-                                                      )}
-                                                      {can('tasks', 'create') && (
-                                                        <button
-                                                          className="cu-hover-subtask-btn"
-                                                          onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setExpandedSubtasks(prev => ({ ...prev, [task.id]: true }));
-                                                            setInlineSubtaskParentId(task.id);
-                                                            setSubtaskTitle('');
-                                                            setSubtaskAssignee('');
-                                                            setSubtaskDueDate('');
-                                                            setSubtaskPriority('Medium');
-                                                          }}
-                                                          title="Add Subtask"
-                                                        >
-                                                          <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                                                            <line x1="12" y1="5" x2="12" y2="19"></line>
-                                                            <line x1="5" y1="12" x2="19" y2="12"></line>
-                                                          </svg>
-                                                        </button>
-                                                      )}
                                                     </div>
                                                   </td>
                                                   <td className="cu-td cu-td-delivery" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 1.25rem', textAlign: 'center' }}>
@@ -2099,6 +2139,29 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                                        />
                                                      </div>
                                                    </td>
+                                                  {col.id === 'Delivered' && (
+                                                    <td className="cu-td cu-td-delivery" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 1.25rem', textAlign: 'center' }}>
+                                                      <div className="cu-inline-field-wrapper cu-date-cell" style={{ cursor: canEditTask(task) ? 'pointer' : 'default', justifyContent: 'center' }}>
+                                                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke={task.deliveredDate ? '#16a34a' : '#64748b'} strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                                                        <span className="cu-date-text" style={{ color: task.deliveredDate ? '#16a34a' : '#475569', fontSize: '0.75rem' }}>{task.deliveredDate ? formatDDMonDate(task.deliveredDate) : '-'}</span>
+                                                        <input
+                                                          type="date"
+                                                          className="cu-date-hidden-input"
+                                                          value={task.deliveredDate ? new Date(task.deliveredDate).toISOString().split('T')[0] : ''}
+                                                          disabled={!canEditTask(task)}
+                                                          onClick={(e) => { e.stopPropagation(); if (canEditTask(task)) { try { e.target.showPicker(); } catch (err) {} } }}
+                                                          onChange={(e) => {
+                                                            e.stopPropagation();
+                                                            const val = e.target.value;
+                                                            const newDeliveredDate = val ? new Date(val).toISOString() : null;
+                                                            updateProjectTaskOptimistically(task.id, { deliveredDate: newDeliveredDate });
+                                                            api.put(`/tasks/${task.id}`, { deliveredDate: newDeliveredDate }).catch(err => console.error(err));
+                                                          }}
+                                                          style={{ cursor: canEditTask(task) ? 'pointer' : 'default' }}
+                                                        />
+                                                      </div>
+                                                    </td>
+                                                  )}
                                                   <td className="cu-td cu-td-actions" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 0.75rem', minWidth: '145px', whiteSpace: 'nowrap' }}>
                                                      <div className="cu-row-actions" style={{ display: 'flex', gap: '0.45rem', justifyContent: 'flex-end', alignItems: 'center', whiteSpace: 'nowrap', flexWrap: 'nowrap' }}>
                                                        {(() => {
@@ -2163,175 +2226,6 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                                    </td>
                                                 </tr>
                                               );
-
-                                              const rows = [parentRow];
-
-                                              if (isExpanded) {
-                                                const sortedSubtasks = sortProjectTasks(subTasks);
-
-                                                sortedSubtasks.forEach(sub => {
-                                                  const subRelDate = formatRelativeDueDate(sub.dueDate);
-
-                                                  rows.push(
-                                                    <tr key={sub.id} className="cu-row cu-subtask-row" onClick={() => { window.history.pushState({ fromApp: true, prevTab: 'projects', projectName: selectedProject.name }, '', `/tasks/${getDisplayId(sub)}`); window.dispatchEvent(new Event('popstate')); }} style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s', background: '#f8fafc' }}>
-                                                      <td className="cu-td cu-td-name" style={{paddingLeft: '2.5rem' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0 }}>
-                                                          <span className="cu-subtask-indicator" style={{ color: '#94a3b8', marginRight: '4px', fontSize: '1rem', fontWeight: 'bold' }}>↳</span>
-                                                          <TaskTitleTooltip text={`${getDisplayId(sub)} ${sub.title || 'Untitled Subtask'}`}>
-                                                            <span className="cu-task-id-prefix">{getDisplayId(sub)}</span>
-                                                            <span className="cu-task-title" style={{ fontSize: '12px', fontWeight: 400, color: '#475569' }}>{sub.title || 'Untitled Subtask'}</span>
-                                                          </TaskTitleTooltip>
-                                                        </div>
-                                                      </td>
-                                                      <td className="cu-td cu-td-delivery" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 1.25rem', textAlign: 'center' }}>
-                                                         <div className="cu-inline-field-wrapper cu-date-cell" style={{ cursor: canEditTask(sub) ? 'pointer' : 'default', justifyContent: 'center' }}>
-                                                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke={sub.status === 'Delivered' ? '#16a34a' : subRelDate?.isOverdue ? '#ea580c' : '#64748b'} strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                                                           <span className="cu-date-text" style={{ color: sub.status === 'Delivered' ? '#16a34a' : subRelDate?.isOverdue ? '#ea580c' : '#475569', fontSize: '0.75rem' }}>{sub.dueDate ? formatDDMonDate(sub.dueDate) : '-'}</span>
-                                                           <input 
-                                                             type="date" 
-                                                             className="cu-date-hidden-input" 
-                                                             value={sub.dueDate ? new Date(sub.dueDate).toISOString().split('T')[0] : ''} 
-                                                             disabled={!canEditTask(sub)} 
-                                                             onClick={(e) => { e.stopPropagation(); if (canEditTask(sub)) { try { e.target.showPicker(); } catch (err) {} } }} 
-                                                             onChange={(e) => { 
-                                                               e.stopPropagation(); 
-                                                               const val = e.target.value; 
-                                                               const newDueDate = val ? new Date(val).toISOString() : null;
-                                                               updateProjectTaskOptimistically(sub.id, { dueDate: newDueDate });
-                                                               api.put(`/tasks/${sub.id}`, { dueDate: newDueDate }).catch(err => console.error(err));
-                                                             }} 
-                                                             style={{ cursor: canEditTask(sub) ? 'pointer' : 'default' }} 
-                                                           />
-                                                         </div>
-                                                       </td>
-                                                      <td className="cu-td cu-td-actions" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 0.75rem', minWidth: '145px', whiteSpace: 'nowrap' }}>
-                                                        <div className="cu-row-actions" style={{ display: 'flex', gap: '0.45rem', justifyContent: 'flex-end', alignItems: 'center', whiteSpace: 'nowrap', flexWrap: 'nowrap' }}>
-                                                          {(() => {
-                                                            const assignVal = sub.assignees || '';
-                                                            const uObj = assignVal ? users.find(u => u.id === assignVal) : null;
-                                                            const fullName = uObj ? (uObj.fullName || `${uObj.firstName || ''} ${uObj.lastName || ''}`.trim()) : '';
-                                                            const init = fullName ? initials(fullName) : '';
-                                                            return (
-                                                              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                                                                {init ? (
-                                                                  <span className="card-clickup-avatar" style={{ fontSize: '12px', fontWeight: '700', color: '#1e293b', background: '#f1f5f9', width: '24px', height: '24px', borderRadius: '50%', border: '1px solid #cbd5e1', boxShadow: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginRight: '6px', marginLeft: 0, flexShrink: 0 }} title={fullName}>{init}</span>
-                                                                ) : (
-                                                                  <span className="card-clickup-avatar" style={{ fontSize: '12px', fontWeight: '700', color: '#94a3b8', background: '#f1f5f9', width: '24px', height: '24px', borderRadius: '50%', border: '1.5px dashed #cbd5e1', boxShadow: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginRight: '6px', marginLeft: 0, flexShrink: 0 }} title="Unassigned">?</span>
-                                                                )}
-                                                                {canEditTask(sub) && (
-                                                                  <select value={sub.assignees || ''} onClick={e => e.stopPropagation()} onChange={(e) => { e.stopPropagation(); const val = e.target.value; const updatedByName = user?.fullName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.name || user?.email || 'User'; updateProjectTaskOptimistically(sub.id, { assignees: val }); api.put(`/tasks/${sub.id}`, { assignees: val, updatedBy: updatedByName }).catch(err => console.error(err)); }} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer', border: 'none', outline: 'none' }}>
-                                                                    <option value="">Unassigned</option>
-                                                                    {getFilteredUsersForProject().map(u => { const n = u.firstName || u.fullName?.split(' ')[0] || 'Unknown'; return <option key={u.id} value={u.id}>{n}</option>; })}
-                                                                  </select>
-                                                                )}
-                                                              </div>
-                                                            );
-                                                          })()}
-                                                          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                                                            <PriorityFlag priority={sub.priority} />
-                                                            {canEditTask(sub) && (
-                                                              <select
-                                                                value={sub.priority || 'Medium'}
-                                                                onClick={e => e.stopPropagation()}
-                                                                onChange={(e) => {
-                                                                  e.stopPropagation();
-                                                                  const newPriority = e.target.value;
-                                                                  const updatedByName = user?.fullName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.name || user?.email || 'User';
-                                                                  updateProjectTaskOptimistically(sub.id, { priority: newPriority });
-                                                                  api.put(`/tasks/${sub.id}`, { priority: newPriority, updatedBy: updatedByName }).catch(err => console.error(err));
-                                                                }}
-                                                                style={{
-                                                                  position: 'absolute',
-                                                                  top: 0,
-                                                                  left: 0,
-                                                                  width: '100%',
-                                                                  height: '100%',
-
-                                                                  opacity: 0,
-                                                                  cursor: 'pointer',
-                                                                  border: 'none',
-                                                                  outline: 'none'
-                                                                }}
-                                                              >
-                                                                {Object.keys(PRIORITY_FLAGS).map(p => (
-                                                                  <option key={p} value={p}>{p}</option>
-                                                                ))}
-                                                              </select>
-                                                            )}
-                                                          </div>
-                                                          {canDeleteTask(sub) && (
-                                                            <button className="cu-act-btn danger" onClick={() => handleDeleteTask(sub.id)} title="Delete" style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem' }}>
-                                                              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                                                            </button>
-                                                          )}
-                                                        </div>
-                                                      </td>
-                                                    </tr>
-                                                  );
-                                                });
-                                              }
-
-                                              // Inline subtask creation row
-                                              if (inlineSubtaskParentId === task.id) {
-                                                rows.push(
-                                                  <tr key={`add-sub-${task.id}`} className="cu-inline-row animate-fade-in" style={{ background: '#f8fafc' }}>
-                                                    <td colSpan="3" style={{ paddingLeft: '2.5rem' }}>
-                                                      <div className="new-task-inline-bar" style={{ borderLeft: '2px solid #2563eb', paddingLeft: '8px' }} onClick={e => e.stopPropagation()}>
-                                                        <div className="ntib-left">
-                                                          <span className="ntib-dotted-circle"></span>
-                                                          <input
-                                                            type="text"
-                                                            placeholder="Subtask Name or type '/' for commands"
-                                                            value={subtaskTitle}
-                                                            onChange={e => setSubtaskTitle(e.target.value)}
-                                                            onKeyDown={e => { if (e.key === 'Enter' && !inlineSubtaskSaving) handleInlineSubtaskSave(task, list.id); if (e.key === 'Escape') setInlineSubtaskParentId(null); }}
-                                                            autoFocus
-                                                            className="ntib-input"
-                                                          />
-                                                        </div>
-                                                        <div className="ntib-right">
-                                                          <div className="ntib-dropdown-wrapper">
-                                                            <button type="button" className="ntib-btn-icon" title="Assignee">
-                                                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
-                                                            </button>
-                                                            <select className="ntib-hidden-select" value={subtaskAssignee} onChange={e => setSubtaskAssignee(e.target.value)}>
-                                                              <option value="">Assignee</option>
-                                                              {getFilteredUsersForProject().map(u => { const n = u.fullName || `${u.firstName||''} ${u.lastName||''}`.trim() || 'Unknown'; return <option key={u.id} value={u.id}>{n}</option>; })}
-                                                            </select>
-                                                            {subtaskAssignee && <span className="ntib-badge">{initials((users.find(u => u.id === subtaskAssignee) || {}).fullName || subtaskAssignee)}</span>}
-                                                          </div>
-                                                          
-                                                          <div className="ntib-dropdown-wrapper ntib-hide-mobile">
-                                                            <button type="button" className="ntib-btn-icon" title="Due Date">
-                                                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                                                            </button>
-                                                            <input type="date" className="ntib-hidden-date" value={subtaskDueDate} onChange={e => setSubtaskDueDate(e.target.value)} />
-                                                            {subtaskDueDate && <span className="ntib-badge">{new Date(subtaskDueDate).toLocaleDateString(undefined, {month:'short', day:'numeric'})}</span>}
-                                                          </div>
-                                                          
-                                                          <div className="ntib-dropdown-wrapper ntib-hide-mobile">
-                                                            <button type="button" className="ntib-btn-icon" title="Priority">
-                                                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>
-                                                            </button>
-                                                            <select className="ntib-hidden-select" value={subtaskPriority} onChange={e => setSubtaskPriority(e.target.value)}>
-                                                              <option value="Critical">Critical Priority</option>
-                                                              <option value="High">High Priority</option>
-                                                              <option value="Medium">Medium Priority</option>
-                                                              <option value="Low">Low Priority</option>
-                                                            </select>
-                                                            {subtaskPriority && <span className="ntib-badge priority-color">{subtaskPriority}</span>}
-                                                          </div>
-                                                          
-                                                          <button type="button" className="ntib-cancel-btn" onClick={() => setInlineSubtaskParentId(null)}>Cancel</button>
-                                                          <button type="button" className="ntib-save-btn" disabled={inlineSubtaskSaving} onClick={() => handleInlineSubtaskSave(task, list.id)}>{inlineSubtaskSaving ? 'Saving...' : 'Save ↵'}</button>
-                                                        </div>
-                                                      </div>
-                                                    </td>
-                                                  </tr>
-                                                );
-                                              }
-
-                                              return rows;
                                             });
 
                                             const isInline = inlineAdd && inlineAdd.taskListId === list.id && inlineAdd.statusId === col.id;
@@ -2339,7 +2233,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                             if (isInline) {
                                               renderedTasks.push(
                                                 <tr key="inline-add-row" className="cu-inline-row animate-fade-in">
-                                                  <td colSpan="3" style={{ padding: '8px' }}>
+                                                  <td colSpan={col.id === 'Delivered' ? 4 : 3} style={{ padding: '8px' }}>
                                                     <div className="new-task-inline-bar" onClick={e => e.stopPropagation()}>
                                                       <div className="ntib-left">
                                                         <span className="ntib-dotted-circle"></span>
@@ -2347,8 +2241,10 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                                           ref={inlineInputRef}
                                                           type="text"
                                                           placeholder="Task Name or type '/' for commands"
+                                                          maxLength={MAX_TASK_TITLE_LENGTH}
                                                           value={inlineTitle}
-                                                          onChange={e => setInlineTitle(e.target.value)}
+                                                          onChange={e => setInlineTitle(sanitizeTaskTitleInput(e.target.value))}
+                                                          onPaste={e => handleTaskTitlePaste(e, inlineTitle, setInlineTitle)}
                                                           onKeyDown={e => { if (e.key === 'Enter' && !isSavingInline) submitInlineAdd(); if (e.key === 'Escape') closeInlineAdd(); }}
                                                           autoFocus
                                                           className="ntib-input"
@@ -2395,7 +2291,7 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                             } else if (can('tasks', 'create')) {
                                               renderedTasks.push(
                                                 <tr key="add-task-row" className="cu-add-row" onClick={(e) => { e.stopPropagation(); openInlineAdd(list.id, col.id); }}>
-                                                  <td colSpan="3">
+                                                  <td colSpan={col.id === 'Delivered' ? 4 : 3}>
                                                     <span className="cu-add-icon">+</span>
                                                     <span className="cu-add-text">Add Task</span>
                                                   </td>
@@ -2441,17 +2337,12 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                   );
                 }
 
-                const firstProjStatusWithTasks = COLUMNS.find(c => allProjectTasks.some(t => (t.status || 'To Do') === c.id))?.id || null;
-
                 return (
                   <div className="cu-list-root task-group-sections" style={{ marginTop: '0.5rem', marginBottom: '1.5rem', border: 'none', background: 'transparent', boxShadow: 'none' }}>
                     {COLUMNS.map(col => {
                       const meta = STATUS_HEADER_META[col.id] || { bg: '#f1f5f9', fg: '#475569', dotColor: '#94a3b8', isDone: false };
                       const statusTasks = allProjectTasks.filter(t => (t.status || 'To Do') === col.id);
-                      
-                      const isStatusExpanded = expandedProjStatus !== undefined
-                        ? expandedProjStatus === col.id
-                        : firstProjStatusWithTasks === col.id;
+                      const isStatusExpanded = expandedProjStatus === col.id;
                       const isStatusCollapsed = !isStatusExpanded;
 
                       return (
@@ -2477,64 +2368,30 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                               <table className="cu-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
                                 <thead>
                                   <tr className="cu-thead-row" style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                                    {renderSortableHeader('Name', 'name', { padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: '38%', textAlign: 'left' })}
-                                    <th className="cu-th cu-th-tg" style={{ padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: '24%', textAlign: 'left' }}>Task Group</th>
-                                    {renderSortableHeader('Due Date', 'dueDate', { padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: '16%', textAlign: 'center' })}
-                                    <th className="cu-th cu-th-actions" style={{ padding: '0.85rem 0.75rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: '22%', minWidth: '145px', textAlign: 'right', whiteSpace: 'nowrap' }}>Actions</th>
+                                    {renderSortableHeader('Name', 'name', { padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '33%' : '38%', textAlign: 'left' })}
+                                    <th className="cu-th cu-th-tg" style={{ padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '20%' : '24%', textAlign: 'left' }}>Task Group</th>
+                                    {renderSortableHeader('Due Date', 'dueDate', { padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '13%' : '16%', textAlign: 'center' })}
+                                    {col.id === 'Delivered' && renderSortableHeader('Delivery Date', 'deliveredDate', { padding: '0.85rem 1.25rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: '14%', textAlign: 'center' })}
+                                    <th className="cu-th cu-th-actions" style={{ padding: '0.85rem 0.75rem', fontSize: '12px', fontWeight: '700', color: '#475569', width: col.id === 'Delivered' ? '20%' : '22%', minWidth: '145px', textAlign: 'right', whiteSpace: 'nowrap' }}>Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody>
                                   {(() => {
-                                    const mainTasks = statusTasks.filter(t => !t.parentId || !statusTasks.some(p => p.id === t.parentId));
-                                    const sortedMainTasks = sortProjectTasks(mainTasks);
+                                    const sortedMainTasks = sortProjectTasks(statusTasks);
 
-                                    return sortedMainTasks.flatMap(task => {
-                                      const subTasks = sortProjectTasks(allProjectTasks.filter(t => t.parentId === task.id));
-                                      const isExpanded = !!expandedSubtasks[task.id];
+                                    return sortedMainTasks.map(task => {
                                       const relDate = formatRelativeDueDate(task.dueDate);
                                       const listObj = selectedProject.taskLists?.find(l => (l.tasks || []).some(t => t.id === task.id));
                                       const listName = listObj ? listObj.name : '-';
 
-                                      const parentRow = (
+                                      return (
                                         <tr key={task.id} className="cu-row" onClick={() => { window.history.pushState({ fromApp: true, prevTab: 'projects', projectName: selectedProject.name }, '', `/tasks/${getDisplayId(task)}`); window.dispatchEvent(new Event('popstate')); }} style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s' }}>
                                           <td className="cu-td cu-td-name">
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0 }}>
-                                              {subTasks.length > 0 && (
-                                                <button
-                                                  style={{ background: 'none', border: 'none', padding: '0.25rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    setExpandedSubtasks(prev => ({ ...prev, [task.id]: !prev[task.id] }));
-                                                  }}
-                                                  title={isExpanded ? "Collapse Subtasks" : "Expand Subtasks"}
-                                                >
-                                                  <svg viewBox="0 0 10 6" width="8" height="8" fill="currentColor" style={{ transform: isExpanded ? "none" : "rotate(-90deg)", transition: "transform 0.15s", color: "#64748b" }}><path d="M0 0l5 6 5-6z"/></svg>
-                                                </button>
-                                              )}
                                               <TaskTitleTooltip text={`${getDisplayId(task)} ${task.title || 'Untitled Task'}`}>
                                                 <span className="cu-task-id-prefix">{getDisplayId(task)}</span>
                                                 <span className="cu-task-title" style={{ fontSize: '12px', fontWeight: 400, color: '#0f172a' }}>{task.title || 'Untitled Task'}</span>
                                               </TaskTitleTooltip>
-                                              {subTasks.length > 0 && (
-                                                <span 
-                                                  style={{ 
-                                                    display: 'inline-flex', 
-                                                    alignItems: 'center', 
-                                                    gap: '4px', 
-                                                    marginLeft: '8px', 
-                                                    fontSize: '0.7rem', 
-                                                    fontWeight: '700', 
-                                                    color: '#2563eb', 
-                                                    background: '#eff6ff', 
-                                                    padding: '2px 6px', 
-                                                    borderRadius: '4px',
-                                                    border: '1px solid #bfdbfe'
-                                                  }}
-                                                  title={`${subTasks.length} Subtasks`}
-                                                >
-                                                  {subTasks.length}
-                                                </span>
-                                              )}
                                             </div>
                                           </td>
                                           <td className="cu-td cu-td-tg" style={{ padding: '0.85rem 1.25rem', textAlign: 'left', fontSize: '12px', color: '#334155', fontWeight: '400' }}>
@@ -2561,6 +2418,29 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                               />
                                             </div>
                                           </td>
+                                          {col.id === 'Delivered' && (
+                                            <td className="cu-td cu-td-delivery" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 1.25rem', textAlign: 'center' }}>
+                                              <div className="cu-inline-field-wrapper cu-date-cell" style={{ cursor: canEditTask(task) ? 'pointer' : 'default', justifyContent: 'center' }}>
+                                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke={task.deliveredDate ? '#16a34a' : '#64748b'} strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                                                <span className="cu-date-text" style={{ color: task.deliveredDate ? '#16a34a' : '#475569', fontSize: '12px' }}>{task.deliveredDate ? formatDDMonDate(task.deliveredDate) : '-'}</span>
+                                                <input
+                                                  type="date"
+                                                  className="cu-date-hidden-input"
+                                                  value={task.deliveredDate ? new Date(task.deliveredDate).toISOString().split('T')[0] : ''}
+                                                  disabled={!canEditTask(task)}
+                                                  onClick={(e) => { e.stopPropagation(); if (canEditTask(task)) { try { e.target.showPicker(); } catch (err) {} } }}
+                                                  onChange={(e) => {
+                                                    e.stopPropagation();
+                                                    const val = e.target.value;
+                                                    const newDeliveredDate = val ? new Date(val).toISOString() : null;
+                                                    updateProjectTaskOptimistically(task.id, { deliveredDate: newDeliveredDate });
+                                                    api.put(`/tasks/${task.id}`, { deliveredDate: newDeliveredDate }).catch(err => console.error(err));
+                                                  }}
+                                                  style={{ cursor: canEditTask(task) ? 'pointer' : 'default' }}
+                                                />
+                                              </div>
+                                            </td>
+                                          )}
                                           <td className="cu-td cu-td-actions" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 0.75rem', minWidth: '145px', whiteSpace: 'nowrap' }}>
                                             {(() => {
                                               const assignVal = task.assignees || '';
@@ -2706,203 +2586,6 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                                           </td>
                                         </tr>
                                       );
-
-                                      const rows = [parentRow];
-
-                                      if (isExpanded) {
-                                        const sortedSubtasks = [...subTasks].sort((a, b) => {
-                                          if (!a.dueDate) return 1;
-                                          if (!b.dueDate) return -1;
-                                          return new Date(a.dueDate) - new Date(b.dueDate);
-                                        });
-
-                                        sortedSubtasks.forEach(sub => {
-                                          const subRelDate = formatRelativeDueDate(sub.dueDate);
-
-                                          rows.push(
-                                            <tr key={sub.id} className="cu-row cu-subtask-row" onClick={() => { window.history.pushState({ fromApp: true, prevTab: 'projects', projectName: selectedProject.name }, '', `/tasks/${getDisplayId(sub)}`); window.dispatchEvent(new Event('popstate')); }} style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s', background: '#f8fafc' }}>
-                                              <td className="cu-td cu-td-name" style={{paddingLeft: '2.5rem' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0 }}>
-                                                  <span className="cu-subtask-indicator" style={{ color: '#94a3b8', marginRight: '4px', fontSize: '1rem', fontWeight: 'bold' }}>↳</span>
-                                                  <TaskTitleTooltip text={`${getDisplayId(sub)} ${sub.title || 'Untitled Subtask'}`}>
-                                                    <span className="cu-task-id-prefix">{getDisplayId(sub)}</span>
-                                                    <span className="cu-task-title" style={{ fontSize: '12px', fontWeight: 400, color: '#475569' }}>{sub.title || 'Untitled Subtask'}</span>
-                                                  </TaskTitleTooltip>
-                                                </div>
-                                              </td>
-                                              <td className="cu-td cu-td-tg" style={{ padding: '0.85rem 1.25rem', textAlign: 'left', fontSize: '12px', color: '#334155', fontWeight: '400' }}>
-                                                {listName}
-                                              </td>
-                                              <td className="cu-td cu-td-delivery" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 1.25rem', textAlign: 'center' }}>
-                                                <div className="cu-inline-field-wrapper cu-date-cell" style={{ cursor: canEditTask(sub) ? 'pointer' : 'default', justifyContent: 'center' }}>
-                                                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke={sub.status === 'Delivered' ? '#16a34a' : subRelDate?.isOverdue ? '#ea580c' : '#64748b'} strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                                                  <span className="cu-date-text" style={{ color: sub.status === 'Delivered' ? '#16a34a' : subRelDate?.isOverdue ? '#ea580c' : '#475569', fontSize: '12px' }}>{sub.dueDate ? formatDDMonDate(sub.dueDate) : '-'}</span>
-                                                  <input 
-                                                    type="date" 
-                                                    className="cu-date-hidden-input" 
-                                                    value={sub.dueDate ? new Date(sub.dueDate).toISOString().split('T')[0] : ''} 
-                                                    disabled={!canEditTask(sub)} 
-                                                    onClick={(e) => { e.stopPropagation(); if (canEditTask(sub)) { try { e.target.showPicker(); } catch (err) {} } }} 
-                                                    onChange={(e) => { 
-                                                      e.stopPropagation(); 
-                                                      const val = e.target.value; 
-                                                      const newDueDate = val ? new Date(val).toISOString() : null;
-                                                      updateProjectTaskOptimistically(sub.id, { dueDate: newDueDate });
-                                                      api.put(`/tasks/${sub.id}`, { dueDate: newDueDate }).catch(err => console.error(err));
-                                                    }} 
-                                                    style={{ cursor: canEditTask(sub) ? 'pointer' : 'default' }} 
-                                                  />
-                                                </div>
-                                              </td>
-                                              <td className="cu-td cu-td-actions" onClick={e => e.stopPropagation()} style={{ padding: '0.85rem 0.75rem', minWidth: '145px', whiteSpace: 'nowrap' }}>
-                                                {(() => {
-                                                  const assignVal = sub.assignees || '';
-                                                  const uObj = assignVal ? users.find(u => u.id === assignVal) : null;
-                                                  const fullName = uObj ? (uObj.fullName || `${uObj.firstName || ''} ${uObj.lastName || ''}`.trim()) : '';
-                                                  const getInitialsForAvatar = (name) => {
-                                                    if (!name) return '';
-                                                    const parts = name.split(' ').filter(Boolean);
-                                                    if (parts.length >= 2) {
-                                                      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase().substring(0, 2);
-                                                    }
-                                                    return parts[0].substring(0, 2).toUpperCase();
-                                                  };
-                                                  const init = fullName ? getInitialsForAvatar(fullName) : '';
-                                                  return (
-                                                    <div className="cu-row-actions" style={{ display: 'flex', gap: '0.45rem', justifyContent: 'flex-end', alignItems: 'center', whiteSpace: 'nowrap', flexWrap: 'nowrap' }}>
-                                                      <span 
-                                                        style={{ fontSize: '12px', fontWeight: '600', color: '#0f172a', cursor: 'default', userSelect: 'none', marginRight: '4px', flexShrink: 0, whiteSpace: 'nowrap' }} 
-                                                        title="Billable"
-                                                      >
-                                                        {sub.approvedHours !== undefined && sub.approvedHours !== null ? sub.approvedHours : 0}
-                                                      </span>
-                                                      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                                                        {init ? (
-                                                          <span 
-                                                            className="card-clickup-avatar" 
-                                                            style={{ 
-                                                              fontSize: '12px', 
-                                                              fontWeight: '700', 
-                                                              color: '#1e293b', 
-                                                              background: '#f1f5f9',
-                                                              width: '24px',
-                                                              height: '24px',
-                                                              borderRadius: '50%',
-                                                              border: '1px solid #cbd5e1',
-                                                              boxShadow: 'none',
-                                                              display: 'inline-flex',
-                                                              alignItems: 'center',
-                                                              justifyContent: 'center',
-                                                              marginRight: '6px',
-                                                              marginLeft: 0,
-                                                              flexShrink: 0
-                                                            }}
-                                                            title={fullName}
-                                                          >
-                                                            {init}
-                                                          </span>
-                                                        ) : (
-                                                          <span 
-                                                            className="card-clickup-avatar" 
-                                                            style={{ 
-                                                              fontSize: '12px', 
-                                                              fontWeight: '700', 
-                                                              color: '#94a3b8', 
-                                                              background: '#f1f5f9',
-                                                              width: '24px',
-                                                              height: '24px',
-                                                              borderRadius: '50%',
-                                                              border: '1.5px dashed #cbd5e1',
-                                                              boxShadow: 'none',
-                                                              display: 'inline-flex',
-                                                              alignItems: 'center',
-                                                              justifyContent: 'center',
-                                                              marginRight: '6px',
-                                                              marginLeft: 0,
-                                                              flexShrink: 0
-                                                            }}
-                                                            title="Unassigned"
-                                                          >
-                                                            ?
-                                                          </span>
-                                                        )}
-                                                        {canEditTask(sub) && (
-                                                          <select
-                                                            value={sub.assignees || ''}
-                                                            onClick={e => e.stopPropagation()}
-                                                            onChange={(e) => {
-                                                              e.stopPropagation();
-                                                              const val = e.target.value;
-                                                              const updatedByName = user?.fullName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.name || user?.email || 'User';
-                                                              updateProjectTaskOptimistically(sub.id, { assignees: val });
-                                                              api.put(`/tasks/${sub.id}`, { assignees: val, updatedBy: updatedByName }).catch(err => console.error(err));
-                                                            }}
-                                                            style={{
-                                                              position: 'absolute',
-                                                              top: 0,
-                                                              left: 0,
-                                                              width: '100%',
-                                                              height: '100%',
-                                                              opacity: 0,
-                                                              cursor: 'pointer',
-                                                              border: 'none',
-                                                              outline: 'none'
-                                                            }}
-                                                          >
-                                                            <option value="">Unassigned</option>
-                                                            {getFilteredUsersForProject().map(u => {
-                                                              const n = u.fullName || `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Unknown';
-                                                              return <option key={u.id} value={u.id}>{n}</option>;
-                                                            })}
-                                                          </select>
-                                                        )}
-                                                      </div>
-                                                      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                                                        <PriorityFlag priority={sub.priority} />
-                                                        {canEditTask(sub) && (
-                                                          <select
-                                                            value={sub.priority || 'Medium'}
-                                                            onClick={e => e.stopPropagation()}
-                                                            onChange={(e) => {
-                                                              e.stopPropagation();
-                                                              const newPriority = e.target.value;
-                                                              const updatedByName = user?.fullName || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.name || user?.email || 'User';
-                                                              updateProjectTaskOptimistically(sub.id, { priority: newPriority });
-                                                              api.put(`/tasks/${sub.id}`, { priority: newPriority, updatedBy: updatedByName }).catch(err => console.error(err));
-                                                            }}
-                                                            style={{
-                                                              position: 'absolute',
-                                                              top: 0,
-                                                              left: 0,
-                                                              width: '100%',
-                                                              height: '100%',
-                                                              opacity: 0,
-                                                              cursor: 'pointer',
-                                                              border: 'none',
-                                                              outline: 'none'
-                                                            }}
-                                                          >
-                                                            {Object.keys(PRIORITY_FLAGS).map(p => (
-                                                              <option key={p} value={p}>{p}</option>
-                                                            ))}
-                                                          </select>
-                                                        )}
-                                                      </div>
-                                                      {canDeleteTask(sub) && (
-                                                        <button className="cu-act-btn danger" onClick={() => handleDeleteTask(sub.id)} title="Delete" style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0.25rem' }}>
-                                                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                                                        </button>
-                                                      )}
-                                                    </div>
-                                                  );
-                                                })()}
-                                              </td>
-                                            </tr>
-                                          );
-                                        });
-                                      }
-
-                                      return rows;
                                     });
                                   })()}
                                 </tbody>
@@ -3931,7 +3614,12 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
     return 0;
   });
 
+  const favoriteProjectsCount = sortedProjects.filter(p => Boolean(p.isFavorite)).length;
+
   const filteredProjects = sortedProjects.filter(p => {
+    if (projectListTab === 'favorites' && !p.isFavorite) {
+      return false;
+    }
     if (statusFilter !== 'All') {
       const status = p.status || 'Active';
       if (status !== statusFilter) return false;
@@ -4004,11 +3692,35 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
       {/* Add Project Form */}
       {showForm && renderForm()}
 
+      {/* Project List Tabs — Favorite Projects first, then All Projects */}
+      <div className="projects-list-tabs" role="tablist" aria-label="Project views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={projectListTab === 'favorites'}
+          className={`proj-list-tab ${projectListTab === 'favorites' ? 'active' : ''}`}
+          onClick={() => { setProjectListTab('favorites'); setCurrentPage(1); }}
+        >
+          Favorite Projects
+          <span className="proj-tab-count">{favoriteProjectsCount}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={projectListTab === 'all'}
+          className={`proj-list-tab ${projectListTab === 'all' ? 'active' : ''}`}
+          onClick={() => { setProjectListTab('all'); setCurrentPage(1); }}
+        >
+          All Projects
+          <span className="proj-tab-count">{sortedProjects.length}</span>
+        </button>
+      </div>
+
       {/* Projects Table Container */}
       <div className="saas-table-container" style={{ padding: '0', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden' }}>
         {/* Table Top Bar */}
         <div className="projects-table-header-bar">
-          <span style={{ fontWeight: '700', color: '#0f172a', fontSize: '0.95rem' }}>Total Projects: {filteredProjects.length || 0}</span>
+          <span style={{ fontWeight: '700', color: '#0f172a', fontSize: '0.95rem' }}>{projectListTab === 'favorites' ? 'Favorite Projects' : 'Total Projects'}: {filteredProjects.length || 0}</span>
           
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
             <select
@@ -4071,7 +3783,22 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
               {loading ? (
                 <tr><td colSpan="8" style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>Syncing workspace...</td></tr>
               ) : filteredProjects.length === 0 ? (
-                <tr><td colSpan="8" style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>No projects in this view.</td></tr>
+                <tr>
+                  <td colSpan="8" style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
+                    {projectListTab === 'favorites' ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.65rem' }}>
+                        <span>No favorite projects yet. Star any project from All Projects to add it here.</span>
+                        <button
+                          type="button"
+                          onClick={() => { setProjectListTab('all'); setCurrentPage(1); }}
+                          style={{ padding: '0.4rem 0.9rem', borderRadius: '7px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#2563eb', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                        >
+                          View All Projects
+                        </button>
+                      </div>
+                    ) : 'No projects in this view.'}
+                  </td>
+                </tr>
               ) : (
                 paginatedProjects.map((proj, idx) => {
                   const client = proj.client || '-';
@@ -4097,13 +3824,8 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                         <span 
                           className="project-name-link"
                           style={{ color: '#2563eb', fontWeight: 400, fontSize: '12px', cursor: 'pointer', transition: 'color 0.15s' }}
-                          onClick={() => {
-                            setSelectedProject(proj);
-                            setCurrentView('detail');
-                            setDetailTab('General');
-                            window.location.hash = 'General';
-                            if (onProjectSelect) onProjectSelect(proj.name);
-                          }}
+                          onMouseEnter={() => prefetchProjectDetail(proj)}
+                          onClick={() => openProjectDetail(proj, 'Tasks')}
                         >
                           {proj.name}
                         </span>
@@ -4126,8 +3848,21 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                         {createdOn}
                       </td>
                       <td style={{ padding: '0.55rem 1.5rem', textAlign: 'center' }}>
-                        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
-                          
+                        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', alignItems: 'center' }}>
+                          {projectListTab === 'all' && (
+                            <button
+                              type="button"
+                              className={`proj-fav-btn ${proj.isFavorite ? 'is-fav' : ''}`}
+                              disabled={togglingProjectFavId === proj.id}
+                              title={proj.isFavorite ? 'Remove from Favorite Projects' : 'Add to Favorite Projects'}
+                              aria-label={proj.isFavorite ? 'Remove from Favorite Projects' : 'Add to Favorite Projects'}
+                              onClick={(e) => handleToggleProjectFavorite(e, proj)}
+                            >
+                              <svg viewBox="0 0 24 24" width="16" height="16" fill={proj.isFavorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
+                                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                              </svg>
+                            </button>
+                          )}
                           {/* Delete Button */}
                           {canDeleteProject(proj) && (
                             <button 
@@ -4151,7 +3886,20 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
         {/* Mobile Cards View */}
         <div className="projects-mobile-cards-list">
           {filteredProjects.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8', fontSize: '0.9rem' }}>No projects in this view.</div>
+            <div style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8', fontSize: '0.9rem' }}>
+              {projectListTab === 'favorites' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.65rem' }}>
+                  <span>No favorite projects yet. Star any project from All Projects to add it here.</span>
+                  <button
+                    type="button"
+                    onClick={() => { setProjectListTab('all'); setCurrentPage(1); }}
+                    style={{ padding: '0.4rem 0.9rem', borderRadius: '7px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#2563eb', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    View All Projects
+                  </button>
+                </div>
+              ) : 'No projects in this view.'}
+            </div>
           ) : (
             paginatedProjects.map((proj, idx) => {
               const displayStatus = proj.status || 'Active';
@@ -4165,16 +3913,10 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
               return (
                 <div className="mobile-project-row" key={proj.id}>
                   <div className="mpr-left">
-
                     <span className="mp-index">#{startIndex + idx + 1}</span>
                     <span 
-                      onClick={() => {
-                        setSelectedProject(proj);
-                        setCurrentView('detail');
-                        setDetailTab('General');
-                        window.location.hash = 'General';
-                        if (onProjectSelect) onProjectSelect(proj.name);
-                      }}
+                      onTouchStart={() => prefetchProjectDetail(proj)}
+                      onClick={() => openProjectDetail(proj, 'Tasks')}
                       className="mp-name-link"
                     >
                       {proj.name}
@@ -4185,7 +3927,20 @@ export default function Projects({ user, initialSelectedProject, onClearInitialP
                       {displayStatus}
                     </span>
                     <div className="mpr-actions">
-                      
+                      {projectListTab === 'all' && (
+                        <button
+                          type="button"
+                          className={`proj-fav-btn ${proj.isFavorite ? 'is-fav' : ''}`}
+                          disabled={togglingProjectFavId === proj.id}
+                          title={proj.isFavorite ? 'Remove from Favorite Projects' : 'Add to Favorite Projects'}
+                          aria-label={proj.isFavorite ? 'Remove from Favorite Projects' : 'Add to Favorite Projects'}
+                          onClick={(e) => handleToggleProjectFavorite(e, proj)}
+                        >
+                          <svg viewBox="0 0 24 24" width="15" height="15" fill={proj.isFavorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
+                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                          </svg>
+                        </button>
+                      )}
                       {canDeleteProject(proj) && (
                         <button
                           className="mp-action-btn delete"

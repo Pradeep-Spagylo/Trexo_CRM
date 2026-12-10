@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './Roles.css';
 import { api } from '../../../api/client';
 import { useAlert } from '../../../context/AlertContext';
+import { useAutoRefresh } from '../../../hooks/useAutoRefresh';
 
 const ACTIONS = [
   { id: 'create', label: 'Create' },
@@ -45,7 +46,7 @@ const MODULES = [
   { id: 'archive', label: 'Archive' },
 ];
 
-export default function Roles() {
+export default function Roles({ isActive = true }) {
   const [roles, setRoles] = useState(['Admin']);
   const [selectedRole, setSelectedRole] = useState('Admin');
   const [loading, setLoading] = useState(false);
@@ -69,8 +70,8 @@ export default function Roles() {
     }), {}),
   });
 
-  const fetchPermissions = async () => {
-    setLoading(true);
+  const fetchPermissions = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await api.get('/roles/permissions');
       if (data) {
@@ -91,13 +92,15 @@ export default function Roles() {
     } catch (err) {
       console.error('Fetch error:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchPermissions();
   }, []);
+
+  useAutoRefresh(fetchPermissions, isActive, ['/roles']);
 
   const handleSave = async () => {
     if (!isEditing) return;
