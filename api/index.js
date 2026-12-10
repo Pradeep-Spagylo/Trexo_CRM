@@ -2029,7 +2029,7 @@ app.post('/api/tasks', async (req, res) => {
     taskData.createdBy = finalCreatedBy;
 
     // Sanitize and convert dates
-    ['dueDate', 'assignedDate', 'deliveredDate', 'nextOccurrence', 'lastOccurrence'].forEach(key => {
+    ['startDate', 'endDate', 'dueDate', 'assignedDate', 'deliveredDate', 'nextOccurrence', 'lastOccurrence'].forEach(key => {
       if (taskData[key]) {
         const d = new Date(taskData[key]);
         if (!isNaN(d.getTime())) {
@@ -2245,7 +2245,7 @@ app.put('/api/tasks/:id', async (req, res) => {
     }
 
     // Sanitize and convert dates
-    ['dueDate', 'assignedDate', 'deliveredDate', 'nextOccurrence', 'lastOccurrence'].forEach(key => {
+    ['startDate', 'endDate', 'dueDate', 'assignedDate', 'deliveredDate', 'nextOccurrence', 'lastOccurrence'].forEach(key => {
       if (taskData[key] !== undefined) {
         if (taskData[key]) {
           const d = new Date(taskData[key]);
