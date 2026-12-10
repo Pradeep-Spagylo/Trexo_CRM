@@ -2091,6 +2091,9 @@ export function TaskDetailView({ task, onSave, onDelete, onClose, currentUser, i
 
     // Sanitize data for API
     const { comments, taskList, ...payload } = form;
+    ['startDate', 'endDate', 'dueDate', 'deliveredDate'].forEach(key => {
+      if (payload[key] === '') payload[key] = null;
+    });
     if (resolvedProjectId && !payload.projectId) {
       payload.projectId = resolvedProjectId;
     }
