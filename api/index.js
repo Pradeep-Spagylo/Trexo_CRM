@@ -3333,9 +3333,9 @@ app.get('/api/reports/status-based', async (req, res) => {
 
     // ── Step 3: fetch task details with optional filters ──────────────────────
     const taskWhere = { id: { in: taskIds } };
-    if (status  && status  !== 'All')          taskWhere.status   = status;
-    if (project && project !== 'All Projects') taskWhere.projectRef = { name: project };
-    if (client  && client  !== 'All Clients')  taskWhere.clientId = client;
+    if (status  && status  !== 'All')          taskWhere.status     = { equals: status, mode: 'insensitive' };
+    if (project && project !== 'All Projects') taskWhere.projectRef = { name: { equals: project, mode: 'insensitive' } };
+    if (client  && client  !== 'All Clients')  taskWhere.OR         = [{ clientId: client }, { projectRef: { clientId: client } }];
 
     const tasks = await prisma.task.findMany({
       where: taskWhere,
